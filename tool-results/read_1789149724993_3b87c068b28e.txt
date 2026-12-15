@@ -1,0 +1,570 @@
+     1→/**
+     2→ * MediSave seed — clearly marked FICTIONAL demo data.
+     3→ * No real hospitals, doctors, or medical claims. Prices/ratings are placeholders.
+     4→ * Run: bun prisma/seed.ts
+     5→ */
+     6→import { PrismaClient } from "@prisma/client";
+     7→import bcrypt from "bcryptjs";
+     8→
+     9→const db = new PrismaClient();
+    10→
+    11→const R = (rupees: number) => Math.round(rupees * 100); // INR → paise
+    12→const days = (n: number) => new Date(Date.now() + n * 24 * 60 * 60 * 1000);
+    13→const pct = (o: number, d: number) => Math.round(((o - d) / o) * 100);
+    14→
+    15→const STD_HOURS = JSON.stringify({
+    16→  mon: { open: "09:00", close: "18:00" }, tue: { open: "09:00", close: "18:00" },
+    17→  wed: { open: "09:00", close: "18:00" }, thu: { open: "09:00", close: "18:00" },
+    18→  fri: { open: "09:00", close: "18:00" }, sat: { open: "09:00", close: "17:00" },
+    19→  sun: { closed: true },
+    20→});
+    21→
+    22→const LAB_HOURS = JSON.stringify({
+    23→  mon: { open: "07:00", close: "20:00" }, tue: { open: "07:00", close: "20:00" },
+    24→  wed: { open: "07:00", close: "20:00" }, thu: { open: "07:00", close: "20:00" },
+    25→  fri: { open: "07:00", close: "20:00" }, sat: { open: "07:00", close: "20:00" },
+    26→  sun: { open: "07:30", close: "13:00" },
+    27→});
+    28→
+    29→function termsFor(kind: string): { inclusions: string[]; exclusions: string[]; terms: string[] } {
+    30→  const common = [
+    31→    "Valid only at the listed agency location(s) shown on the voucher.",
+    32→    "One voucher per customer per visit; cannot be combined with other offers unless stated.",
+    33→    "Carry a valid government photo ID for verification along with the voucher.",
+    34→  ];
+    35→  const map: Record<string, { inclusions: string[]; exclusions: string[] }> = {
+    36→    lab: {
+    37→      inclusions: ["Sample collection as per package", "Digital report on email/app within 24–48 hrs", "One complimentary follow-up report explanation call"],
+    38→      exclusions: ["Specialised/genetic tests not listed in inclusions", "Home collection beyond 10 km (charged separately)", "Report hard copies"],
+    39→    },
+    40→    dental: {
+    41→      inclusions: ["Consultation by registered dental practitioner", "Procedure as listed in inclusions"],
+    42→      exclusions: ["Medicines/after-care kits unless stated", "Complex surgical procedures", "Orthodontic treatments"],
+    43→    },
+    44→    eye: {
+    45→      inclusions: ["Vision assessment and eye health screening", "Consultation findings summary"],
+    46→      exclusions: ["Spectacles/lenses unless stated", "Surgical procedures", "Contact lens trials"],
+    47→    },
+    48→    physio: {
+    49→      inclusions: ["Assessment and therapy session as listed", "Take-home exercise guidance"],
+    50→      exclusions: ["Electrotherapy consumables beyond session", "Home visits unless stated", "Long-term rehab programs"],
+    51→    },
+    52→    consult: {
+    53→      inclusions: ["Consultation with in-clinic specialist", "Basic vitals check"],
+    54→      exclusions: ["Prescribed medicines and diagnostics", "Follow-up visits unless stated", "Procedure charges"],
+    55→    },
+    56→    package: {
+    57→      inclusions: ["All tests/services listed in the package", "Digital summary report"],
+    58→      exclusions: ["Additional tests advised post screening", "Hospitalisation charges", "Specialist consultations beyond package"],
+    59→    },
+    60→    homecare: {
+    61→      inclusions: ["Trained attendant/nurse visit as per duration", "Basic vitals monitoring"],
+    62→      exclusions: ["Medical equipment rental", "Medicines and consumables", "Advanced nursing procedures"],
+    63→    },
+    64→    pharmacy: {
+    65→      inclusions: ["Discount applies on scheduled medicines as per store policy"],
+    66→      exclusions: ["Baby food, nutrition supplements and surgical items", "Schedule H1 drugs requiring special clearance", "Other stacked discounts"],
+    67→    },
+    68→  };
+    69→  return { inclusions: map[kind].inclusions, exclusions: map[kind].exclusions, terms: common };
+    70→}
+    71→
+    72→async function main() {
+    73→  console.log("Seeding MediSave demo data…");
+    74→  await db.auditLog.deleteMany();
+    75→  await db.automationLog.deleteMany();
+    76→  await db.messageLog.deleteMany();
+    77→  await db.notification.deleteMany();
+    78→  await db.voucherRedemption.deleteMany();
+    79→  await db.voucher.deleteMany();
+    80→  await db.payment.deleteMany();
+    81→  await db.review.deleteMany();
+    82→  await db.savedItem.deleteMany();
+    83→  await db.abandonedCheckout.deleteMany();
+    84→  await db.payout.deleteMany();
+    85→  await db.booking.deleteMany();
+    86→  await db.coupon.deleteMany();
+    87→  await db.offer.deleteMany();
+    88→  await db.service.deleteMany();
+    89→  await db.agencyDocument.deleteMany();
+    90→  await db.supportTicket.deleteMany();
+    91→  await db.testimonial.deleteMany();
+    92→  await db.faq.deleteMany();
+    93→  await db.contentBlock.deleteMany();
+    94→  await db.cityLanding.deleteMany();
+    95→  await db.agency.deleteMany();
+    96→  await db.locality.deleteMany();
+    97→  await db.city.deleteMany();
+    98→  await db.category.deleteMany();
+    99→  await db.customerProfile.deleteMany();
+   100→  await db.session.deleteMany();
+   101→  await db.user.deleteMany();
+   102→  await db.settings.deleteMany();
+   103→
+   104→  // ── Settings ────────────────────────────────────────────────────────────────
+   105→  await db.settings.create({
+   106→    data: {
+   107→      key: "platform",
+   108→      valueJson: JSON.stringify({
+   109→        currency: "INR", country: "IN", taxLabel: "GST", taxPct: 0,
+   110→        commissionPct: 8, platformFeePaise: 0, bookingFeePaise: 0,
+   111→        payoutScheduleDays: 7, cancellationWindowHours: 24,
+   112→        supportEmail: "support@medisave.example", supportPhone: "+91 80000 00000",
+   113→        gatewayMode: "SANDBOX", gatewayProvider: "SANDBOX",
+   114→        requireOfferModeration: true, abandonedCheckoutEnabled: true,
+   115→      }),
+   116→    },
+   117→  });
+   118→
+   119→  // ── Users ───────────────────────────────────────────────────────────────────
+   120→  const pw = {
+   121→    admin: await bcrypt.hash("Admin@123", 10),
+   122→    customer: await bcrypt.hash("Customer@123", 10),
+   123→    partner: await bcrypt.hash("Partner@123", 10),
+   124→  };
+   125→
+   126→  const admin = await db.user.create({
+   127→    data: { email: "admin@medisave.example", name: "MediSave Admin", passwordHash: pw.admin, role: "ADMIN", phone: "+918000000000" },
+   128→  });
+   129→
+   130→  const mkCustomer = (email: string, name: string, phone: string, city: string) =>
+   131→    db.user.create({ data: { email, name, phone, passwordHash: pw.customer, role: "CUSTOMER" } }).then(async (u) => {
+   132→      await db.customerProfile.create({ data: { userId: u.id, city, communication: "EMAIL" } });
+   133→      return u;
+   134→    });
+   135→
+   136→  const priya = await mkCustomer("priya.sharma@example.com", "Priya Sharma", "+919812345670", "Bangalore");
+   137→  const rahul = await mkCustomer("rahul.verma@example.com", "Rahul Verma", "+919812345671", "Bangalore");
+   138→  const aisha = await mkCustomer("aisha.khan@example.com", "Aisha Khan", "+919812345672", "Bangalore");
+   139→  const vikram = await mkCustomer("vikram.rao@example.com", "Vikram Rao", "+919812345673", "Bangalore");
+   140→  const meera = await mkCustomer("meera.iyer@example.com", "Meera Iyer", "+919812345674", "Bangalore");
+   141→  const arjun = await mkCustomer("arjun.nair@example.com", "Arjun Nair", "+919812345675", "Bangalore");
+   142→  const demoCustomers = [priya, rahul, aisha, vikram, meera, arjun];
+   143→
+   144→  // ── Categories (8) ──────────────────────────────────────────────────────────
+   145→  const catData = [
+   146→    ["Clinics", "clinics", "stethoscope", "Consultations & specialist clinics"],
+   147→    ["Diagnostics & Labs", "diagnostics", "microscope", "Lab tests, scans & health checkups"],
+   148→    ["Hospitals", "hospitals", "hospital", "Multi-speciality hospital packages"],
+   149→    ["Dental Care", "dental", "smile", "Cleaning, whitening & consultations"],
+   150→    ["Eye Care", "eye-care", "eye", "Vision tests & eye checkups"],
+   151→    ["Pharmacy", "pharmacy", "pill", "Medicine discounts & health essentials"],
+   152→    ["Physiotherapy & Wellness", "physiotherapy", "activity", "Physio sessions & rehab plans"],
+   153→    ["Home Healthcare", "home-care", "home", "Nursing & attendant care at home"],
+   154→  ] as const;
+   155→  const cats: Record<string, string> = {};
+   156→  for (let i = 0; i < catData.length; i++) {
+   157→    const c = await db.category.create({
+   158→      data: { name: catData[i][0], slug: catData[i][1], icon: catData[i][2], blurb: catData[i][3], sortOrder: i },
+   159→    });
+   160→    cats[catData[i][1]] = c.id;
+   161→  }
+   162→
+   163→  // ── Cities & localities ─────────────────────────────────────────────────────
+   164→  const mkCity = async (name: string, state: string, slug: string, localityNames: string[]) => {
+   165→    const city = await db.city.create({ data: { name, state, slug } });
+   166→    const locs: Record<string, string> = {};
+   167→    for (const l of localityNames) {
+   168→      const loc = await db.locality.create({ data: { name: l, slug: l.toLowerCase().replace(/\s+/g, "-"), cityId: city.id } });
+   169→      locs[l] = loc.id;
+   170→    }
+   171→    return { city, locs };
+   172→  };
+   173→
+   174→  // MediSave v1 operates ONLY in Bangalore — all partners, localities and users live here.
+   175→  const blr = await mkCity("Bangalore", "Karnataka", "bangalore", [
+   176→    "Koramangala", "Indiranagar", "HSR Layout", "Whitefield", "Jayanagar", "MG Road", "Malleshwaram", "Marathahalli",
+   177→  ]);
+   178→
+   179→  // ── Agencies (12 — fictional) ───────────────────────────────────────────────
+   180→  type AgencySpec = {
+   181→    slug: string; name: string; legalName: string; cat: string; city: ReturnType<typeof mkCity> extends Promise<infer T> ? T : never;
+   182→    locality: string; address: string; landmark: string; pincode: string; about: string; rating: number;
+   183→    theme: string; hours: string; status?: string; verified?: boolean;
+   184→  };
+   185→
+   186→  const agencySpecs: Array<Omit<AgencySpec, "city"> & { city: any }> = [
+   187→    { slug: "novacare-family-clinic", name: "NovaCare Family Clinic", legalName: "NovaCare Health Services Pvt. Ltd.", cat: "clinics", city: blr, locality: "Koramangala", address: "18, 5th Block, 80 Feet Road", landmark: "Near Jyoti Nivas College", pincode: "560095", about: "NovaCare Family Clinic offers everyday consultations with experienced general practitioners and in-house basics like vitals, ECG and sample collection. Walk-ins welcome during operating hours.", rating: 4.6, theme: "teal", hours: STD_HOURS },
+   188→    { slug: "lifeline-diagnostics", name: "LifeLine Diagnostics", legalName: "LifeLine Diagnostics LLP", cat: "diagnostics", city: blr, locality: "Indiranagar", address: "42, 100 Feet Road, HAL 2nd Stage", landmark: "Opposite Sony World Signal", pincode: "560038", about: "NABL-accredited partner lab offering full-body health checkups, vitamin panels and home sample collection across Indiranagar and nearby areas. Digital reports within 24–48 hours.", rating: 4.7, theme: "blue", hours: LAB_HOURS },
+   189→    { slug: "sunrise-dental-studio", name: "Sunrise Dental Studio", legalName: "Sunrise Dental Care LLP", cat: "dental", city: blr, locality: "HSR Layout", address: "7, 27th Main Road, Sector 1", landmark: "Above Punjab Grill, HSR", pincode: "560102", about: "A calm, modern dental studio covering preventive care, cleaning, whitening and routine dental treatments with transparent pricing.", rating: 4.8, theme: "sky", hours: STD_HOURS },
+   190→    { slug: "clearsight-eye-care", name: "ClearSight Eye Care Centre", legalName: "ClearSight Eye Institute Pvt. Ltd.", cat: "eye-care", city: blr, locality: "Whitefield", address: "2, ITPL Main Road, KIADB Layout", landmark: "Next to Hope Farm Junction", pincode: "560066", about: "Comprehensive eye examinations, dry-eye screening and vision assessments by registered optometrists and ophthalmologists.", rating: 4.5, theme: "cyan", hours: STD_HOURS },
+   191→    { slug: "wellmove-physiotherapy", name: "WellMove Physiotherapy & Wellness", legalName: "WellMove Wellness Pvt. Ltd.", cat: "physiotherapy", city: blr, locality: "Jayanagar", address: "301, 4th Block, Jayanagar 9th Block", landmark: "Near Jayanagar 4th Block Bus Stop", pincode: "560041", about: "Physiotherapy for posture, sports recovery and everyday aches — certified therapists, structured session plans and progress tracking.", rating: 4.6, theme: "emerald", hours: STD_HOURS },
+   192→    { slug: "mediplus-chemist", name: "MediPlus Chemist & Wellness Store", legalName: "MediPlus Retail Pvt. Ltd.", cat: "pharmacy", city: blr, locality: "Malleshwaram", address: "12, 8th Cross, Sampige Road", landmark: "Near Mantri Mall Signal", pincode: "560003", about: "Licensed neighbourhood pharmacy stocking scheduled medicines, OTC essentials and wellness products with doorstep delivery.", rating: 4.4, theme: "amber", hours: LAB_HOURS },
+   193→    { slug: "serenecare-home-nursing", name: "SereneCare Home Nursing", legalName: "SereneCare Home Health Pvt. Ltd.", cat: "home-care", city: blr, locality: "Marathahalli", address: "9, Garden Layout, Outer Ring Road", landmark: "Near Marathahalli Bridge", pincode: "560037", about: "Background-verified attendants and nurses for elder care, post-surgery support and daily assistance — scheduled visits or day shifts.", rating: 4.7, theme: "violet", hours: STD_HOURS },
+   194→    { slug: "harmony-multispeciality-hospital", name: "Harmony Multispeciality Hospital", legalName: "Harmony Hospitals Pvt. Ltd.", cat: "hospitals", city: blr, locality: "MG Road", address: "5, Museum Road, Off MG Road", landmark: "2 min from MG Road Metro", pincode: "560001", about: "Multi-speciality hospital offering preventive health packages, cardiac screening and OPD consultations with transparent package pricing.", rating: 4.5, theme: "blue", hours: LAB_HOURS },
+   195→    { slug: "radiant-skin-family-clinic", name: "Radiant Skin & Family Clinic", legalName: "Radiant Health Clinics LLP", cat: "clinics", city: blr, locality: "Indiranagar", address: "23, 100 Feet Road, Indiranagar 1st Stage", landmark: "Near 100 Feet Road Signal", pincode: "560038", about: "Dermatology and general consultations with evidence-based treatment plans. No cosmetic-surgery claims, just honest care.", rating: 4.4, theme: "rose", hours: STD_HOURS },
+   196→    { slug: "primescan-advanced-imaging", name: "PrimeScan Advanced Imaging", legalName: "PrimeScan Diagnostics Pvt. Ltd.", cat: "diagnostics", city: blr, locality: "Whitefield", address: "A-6, ITPL Main Road, KIADB Layout", landmark: "Near Hope Farm Junction", pincode: "560066", about: "Advanced MRI, CT and ultrasound imaging with radiologist-reviewed digital reports and convenient appointment slots.", rating: 4.6, theme: "indigo", hours: LAB_HOURS },
+   197→  ];
+   198→
+   199→  const pendingSpecs = [
+   200→    { slug: "smilecraft-dental-care", name: "SmileCraft Dental Care", legalName: "SmileCraft Dental LLP", cat: "dental", city: blr, locality: "Jayanagar", address: "45, 11th Main Road, 4th Block", landmark: "Near Jayanagar Complex", pincode: "560011", about: "Family dental practice seeking to join MediSave with preventive-care offers.", rating: 0, theme: "sky", hours: STD_HOURS, status: "PENDING", verified: false },
+   201→    { slug: "vitality-physio-rehab", name: "Vitality Physio & Rehab", legalName: "Vitality Rehab Pvt. Ltd.", cat: "physiotherapy", city: blr, locality: "Koramangala", address: "8, Jyoti Nivas College Road", landmark: "Opposite 5th Block Park", pincode: "560095", about: "Physiotherapy and rehab centre applying to list recovery bundles on MediSave.", rating: 0, theme: "emerald", hours: STD_HOURS, status: "PENDING", verified: false },
+   202→  ];
+   203→
+   204→  const agencies: Record<string, any> = {};
+   205→  const partners: Record<string, any> = {};
+   206→
+   207→  let partnerIdx = 1;
+   208→  for (const spec of [...agencySpecs, ...pendingSpecs]) {
+   209→    const slugPrefix = spec.slug.split("-")[0];
+   210→    const partnerEmail = `partner${partnerIdx}@${slugPrefix}.example.com`;
+   211→    partnerIdx++;
+   212→    const partner = await db.user.create({
+   213→      data: { email: partnerEmail, name: `${spec.name} Front Desk`, phone: `+9199${String(10000000 + partnerIdx).slice(0, 8)}`, passwordHash: pw.partner, role: "AGENCY" },
+   214→    });
+   215→    const agency = await db.agency.create({
+   216→      data: {
+   217→        slug: spec.slug, name: spec.name, legalName: spec.legalName,
+   218→        categoryId: cats[spec.cat], cityId: spec.city.city.id, localityId: spec.city.locs[spec.locality],
+   219→        addressLine1: spec.address, landmark: spec.landmark, pincode: spec.pincode,
+   220→        phone: `+9180${String(40000000 + partnerIdx).slice(0, 8)}`, email: `hello@${spec.slug}.example.com`,
+   221→        about: spec.about, hoursJson: spec.hours, contactPerson: `${spec.name} Front Desk`,
+   222→        status: spec.status ?? "APPROVED", verified: spec.verified ?? true, statusReason: null,
+   223→        logoText: spec.name.split(" ").map((w) => w[0]).slice(0, 2).join(""),
+   224→        coverTheme: spec.theme, ratingAvg: spec.rating, ratingCount: spec.rating > 0 ? 20 + Math.floor(Math.random() * 60) : 0,
+   225→        payAtAgency: true, gstin: `29ABCDE1234F1Z${partnerIdx % 10}`, pan: "ABCDE1234F", regNumber: `REG-${spec.slug.toUpperCase().slice(0, 8)}-${1000 + partnerIdx}`,
+   226→        bankJson: JSON.stringify({ accountName: spec.legalName, accountNumber: `XXXXXX${1000 + partnerIdx}`, ifsc: "HDFC0000001", bankName: "HDFC Bank" }),
+   227→        ownerUserId: partner.id, approvedAt: spec.status === "PENDING" ? null : days(-90),
+   228→      },
+   229→    });
+   230→    await db.user.update({ where: { id: partner.id }, data: { agencyId: agency.id } });
+   231→    agencies[spec.slug] = agency;
+   232→    partners[spec.slug] = partner;
+   233→
+   234→    // Verification documents
+   235→    await db.agencyDocument.createMany({
+   236→      data: [
+   237→        { agencyId: agency.id, type: "GST_CERT", fileName: `gst-${spec.slug}.pdf`, status: spec.status === "PENDING" ? "PENDING" : "APPROVED", reviewedAt: spec.status === "PENDING" ? null : days(-89) },
+   238→        { agencyId: agency.id, type: "REGISTRATION", fileName: `reg-${spec.slug}.pdf`, status: spec.status === "PENDING" ? "PENDING" : "APPROVED", reviewedAt: spec.status === "PENDING" ? null : days(-89) },
+   239→      ],
+   240→    });
+   241→
+   242→    // Services (3–4 each, generic non-clinical descriptions)
+   243→    const svc: Record<string, Array<[string, string, number, number]>> = {
+   244→      clinics: [["General consultation", "Vitals check & consultation", R(700), 20], ["Follow-up consultation", "Short follow-up visit", R(500), 15], ["ECG (baseline)", "Resting ECG with report", R(600), 20]],
+   245→      diagnostics: [["Home sample collection", "Certified phlebotomist visit", R(200), 20], ["Full body checkup", "60+ parameter panel", R(3499), 120], ["Ultrasound", "Radiologist-reviewed scan", R(2200), 45]],
+   246→      dental: [["Scaling & polishing", "Ultrasonic cleaning", R(1800), 45], ["Consultation + X-ray", "Intraoral digital X-ray", R(900), 30], ["Teeth whitening", "In-clinic whitening session", R(7999), 60]],
+   247→      "eye-care": [["Comprehensive eye exam", "Refraction & eye health check", R(1200), 45], ["Dry eye screening", "Tear film assessment", R(1500), 30], ["Glaucoma screening", "IOP + fundus check", R(1600), 40]],
+   248→      physiotherapy: [["Physio session", "45-minute guided therapy", R(1400), 45], ["Posture assessment", "Movement screening & plan", R(2500), 60], ["Electrotherapy add-on", "TENS/IFT adjunct", R(500), 15]],
+   249→      pharmacy: [["Prescription fulfilment", "Scheduled medicines", R(1000), 10], ["Health devices", "BP monitors, glucometers", R(1500), 10], ["Wellness products", "OTC essentials", R(800), 10]],
+   250→      "home-care": [["Elder care visit", "4-hour trained attendant", R(1800), 240], ["Post-surgery care", "Day package", R(3500), 480], ["Nursing day shift", "12-hour certified nurse", R(2800), 720]],
+   251→      hospitals: [["Executive health checkup", "Hospital OPD package", R(5999), 240], ["Cardiac screening", "ECG + TMT + Echo", R(4500), 180], ["OPD consultation", "Specialist consultation", R(1500), 30]],
+   252→    };
+   253→    const svcList = svc[spec.cat] ?? svc.clinics;
+   254→    for (let i = 0; i < svcList.length; i++) {
+   255→      const s = svcList[i];
+   256→      await db.service.create({
+   257→        data: { agencyId: agency.id, name: s[0] as string, description: s[1] as string, priceFrom: s[2] as number, durationMin: s[3] as number, sortOrder: i },
+   258→      });
+   259→    }
+   260→  }
+   261→
+   262→  // ── Offers ──────────────────────────────────────────────────────────────────
+   263→  type OfferSpec = { agency: string; title: string; kind: string; o: number; d: number; route: "ONLINE" | "PAY_AT_AGENCY" | "BOTH"; expDays: number; dailyCap?: number; blackout?: boolean; combinable?: boolean; desc?: string };
+   264→  const offerSpecs: OfferSpec[] = [
+   265→    { agency: "novacare-family-clinic", title: "General Physician Consultation", kind: "consult", o: 800, d: 499, route: "BOTH", expDays: 45, desc: "Consultation with an experienced general physician, including vitals check." },
+   266→    { agency: "novacare-family-clinic", title: "Diabetes Screening Package", kind: "package", o: 2199, d: 1499, route: "PAY_AT_AGENCY", expDays: 60, desc: "Blood sugar (F/PP), HbA1c and physician review of results." },
+   267→    { agency: "novacare-family-clinic", title: "Annual Family Health Membership", kind: "package", o: 4999, d: 3499, route: "ONLINE", expDays: 90, desc: "4 consultations + 2 basic panels across the year for one member." },
+   268→
+   269→    { agency: "lifeline-diagnostics", title: "Full Body Health Checkup — 60+ Tests", kind: "lab", o: 3499, d: 1999, route: "BOTH", expDays: 60, dailyCap: 15, desc: "CBC, lipid, liver, kidney, thyroid, sugar, vitamins & urine — 60+ parameters." },
+   270→    { agency: "lifeline-diagnostics", title: "Vitamin D & B12 Combo Panel", kind: "lab", o: 1899, d: 1099, route: "ONLINE", expDays: 45, dailyCap: 10, desc: "Popular deficiency panel with home sample collection in serviceable areas." },
+   271→    { agency: "lifeline-diagnostics", title: "Thyroid Profile Complete", kind: "lab", o: 999, d: 649, route: "PAY_AT_AGENCY", expDays: 30, desc: "TSH, T3, T4 profile walked in at the centre." },
+   272→    { agency: "lifeline-diagnostics", title: "Fever Panel with Home Collection", kind: "lab", o: 1499, d: 999, route: "BOTH", expDays: 45, blackout: true, desc: "CBC, dengue NS1/malaria, urine & CRP — home sample collection included." },
+   273→
+   274→    { agency: "sunrise-dental-studio", title: "Dental Cleaning & Polishing (Scaling)", kind: "dental", o: 1800, d: 999, route: "BOTH", expDays: 60, desc: "Ultrasonic scaling and polishing with a post-clean fluoride rinse." },
+   275→    { agency: "sunrise-dental-studio", title: "Consultation + Digital X-Ray", kind: "dental", o: 900, d: 299, route: "PAY_AT_AGENCY", expDays: 30, desc: "Dental consultation with one intraoral digital X-ray." },
+   276→    { agency: "sunrise-dental-studio", title: "In-Clinic Teeth Whitening (Basic)", kind: "dental", o: 7999, d: 4999, route: "ONLINE", expDays: 60, dailyCap: 3, desc: "Single-session in-clinic whitening; shade outcomes vary by individual." },
+   277→
+   278→    { agency: "clearsight-eye-care", title: "Comprehensive Eye Examination", kind: "eye", o: 1200, d: 599, route: "BOTH", expDays: 60, desc: "Refraction, slit-lamp and eye-pressure screening." },
+   279→    { agency: "clearsight-eye-care", title: "Dry Eye Screening", kind: "eye", o: 1500, d: 999, route: "ONLINE", expDays: 45, desc: "Tear-film assessment with specialist recommendations." },
+   280→    { agency: "clearsight-eye-care", title: "Computer Vision Syndrome Assessment", kind: "eye", o: 1000, d: 649, route: "PAY_AT_AGENCY", expDays: 45, desc: "Screen-focused eye strain assessment with guidance plan." },
+   281→
+   282→    { agency: "wellmove-physiotherapy", title: "Physiotherapy Session (45 min)", kind: "physio", o: 1400, d: 899, route: "BOTH", expDays: 45, desc: "Assessment + guided therapy session with a certified physiotherapist." },
+   283→    { agency: "wellmove-physiotherapy", title: "Posture Assessment & 4-Week Plan", kind: "physio", o: 2500, d: 1499, route: "PAY_AT_AGENCY", expDays: 60, desc: "Movement screening with a structured 4-week home + clinic plan." },
+   284→    { agency: "wellmove-physiotherapy", title: "5-Session Physiotherapy Bundle", kind: "physio", o: 7000, d: 4499, route: "ONLINE", expDays: 90, dailyCap: 5, desc: "Bundle of five 45-minute sessions, usable across 90 days." },
+   285→
+   286→    { agency: "mediplus-chemist", title: "15% OFF on Scheduled Medicines (up to ₹200)", kind: "pharmacy", o: 1333, d: 1133, route: "BOTH", expDays: 45, combinable: false, desc: "Save 15% on your medicine bill, capped at ₹200 per transaction." },
+   287→    { agency: "mediplus-chemist", title: "BP + Sugar Quick Check Combo", kind: "pharmacy", o: 499, d: 299, route: "PAY_AT_AGENCY", expDays: 30, desc: "In-store blood pressure and blood sugar quick checks." },
+   288→    { agency: "mediplus-chemist", title: "First Month Medicine Subscription Discount", kind: "pharmacy", o: 1000, d: 799, route: "ONLINE", expDays: 60, desc: "Flat discount on the first month of a monthly medicine plan." },
+   289→
+   290→    { agency: "serenecare-home-nursing", title: "Elder Care Visit (4 Hours)", kind: "homecare", o: 1800, d: 1299, route: "BOTH", expDays: 60, desc: "Trained attendant for companionship, mobility and daily-activity support." },
+   291→    { agency: "serenecare-home-nursing", title: "Post-Surgery Home Care — Day Package", kind: "homecare", o: 3500, d: 2799, route: "PAY_AT_AGENCY", expDays: 60, desc: "Day-care support package with vitals monitoring at home." },
+   292→    { agency: "serenecare-home-nursing", title: "Nursing Attendant — 12-hr Day Shift", kind: "homecare", o: 2800, d: 2199, route: "ONLINE", expDays: 45, dailyCap: 8, desc: "Certified attendant for a full 12-hour day shift." },
+   293→
+   294→    { agency: "harmony-multispeciality-hospital", title: "Executive Health Checkup", kind: "package", o: 5999, d: 3999, route: "BOTH", expDays: 60, dailyCap: 10, desc: "Hospital OPD screening package with physician summary." },
+   295→    { agency: "harmony-multispeciality-hospital", title: "Cardiac Screening (ECG + TMT + Echo)", kind: "package", o: 4500, d: 2999, route: "ONLINE", expDays: 60, desc: "Baseline cardiac screening bundle; doctor review of results included." },
+   296→    { agency: "harmony-multispeciality-hospital", title: "Physiotherapy OPD Session", kind: "physio", o: 1200, d: 799, route: "PAY_AT_AGENCY", expDays: 45, desc: "OPD physiotherapy session at the hospital rehab wing." },
+   297→    { agency: "harmony-multispeciality-hospital", title: "Dermatology Consultation", kind: "consult", o: 1500, d: 999, route: "BOTH", expDays: 45, desc: "Skin consultation with a treatment plan; medicines extra." },
+   298→
+   299→    { agency: "radiant-skin-family-clinic", title: "Dermatology Consultation", kind: "consult", o: 1200, d: 699, route: "BOTH", expDays: 45, desc: "Consultation with a registered dermatologist." },
+   300→    { agency: "radiant-skin-family-clinic", title: "Skin Hydration Treatment", kind: "consult", o: 3500, d: 2299, route: "ONLINE", expDays: 60, dailyCap: 4, desc: "Clinic-based hydrating treatment session; results vary by skin type." },
+   301→    { agency: "radiant-skin-family-clinic", title: "Family Health Check (2 Adults)", kind: "package", o: 2999, d: 1999, route: "PAY_AT_AGENCY", expDays: 60, desc: "Basic panel for two adults with physician review." },
+   302→
+   303→    { agency: "primescan-advanced-imaging", title: "MRI Scan — Single Region", kind: "package", o: 8000, d: 5499, route: "BOTH", expDays: 60, dailyCap: 5, desc: "1.5T MRI for one anatomical region; radiologist-reviewed report." },
+   304→    { agency: "primescan-advanced-imaging", title: "CT Scan — Chest", kind: "package", o: 4500, d: 3199, route: "ONLINE", expDays: 45, dailyCap: 5, desc: "Chest CT with digital report and films link." },
+   305→    { agency: "primescan-advanced-imaging", title: "Ultrasound — Whole Abdomen", kind: "package", o: 2200, d: 1499, route: "PAY_AT_AGENCY", expDays: 45, desc: "Whole-abdomen ultrasound by senior radiologist." },
+   306→    { agency: "primescan-advanced-imaging", title: "X-Ray — Chest PA", kind: "package", o: 800, d: 499, route: "BOTH", expDays: 90, desc: "Chest X-ray PA view with digital report." },
+   307→  ];
+   308→
+   309→  const offers: Record<number, any[]> = {};
+   310→  for (const spec of offerSpecs) {
+   311→    const agency = agencies[spec.agency];
+   312→    const t = termsFor(spec.kind);
+   313→    const offer = await db.offer.create({
+   314→      data: {
+   315→        agencyId: agency.id, categoryId: agency.categoryId,
+   316→        title: spec.title, description: spec.desc,
+   317→        originalPrice: R(spec.o), discountedPrice: R(spec.d), discountPct: pct(spec.o, spec.d),
+   318→        payRoute: spec.route,
+   319→        inclusionsJson: JSON.stringify(t.inclusions),
+   320→        exclusionsJson: JSON.stringify(t.exclusions),
+   321→        termsJson: JSON.stringify(t.terms),
+   322→        blackoutDatesJson: spec.blackout ? JSON.stringify(["2026-10-02", "2026-10-21", "2026-11-01"]) : null,
+   323→        dailyCap: spec.dailyCap ?? null,
+   324→        combinable: spec.combinable ?? false,
+   325→        expiresAt: days(spec.expDays),
+   326→        status: "ACTIVE",
+   327→      },
+   328→    });
+   329→    (offers[spec.agency] ||= []).push(offer);
+   330→  }
+   331→
+   332→  // ── Demo bookings (both payment paths) ──────────────────────────────────────
+   333→  const ll = agencies["lifeline-diagnostics"];
+   334→  const sd = agencies["sunrise-dental-studio"];
+   335→  const cs = agencies["clearsight-eye-care"];
+   336→  const wm = agencies["wellmove-physiotherapy"];
+   337→
+   338→  async function seedBooking(opts: {
+   339→    customer: any; agency: any; offer: any; payRoute: "ONLINE" | "PAY_AT_AGENCY";
+   340→    status: string; paymentStatus: string; daysAgo: number; review?: { rating: number; title: string; comment: string };
+   341→    redeemed?: boolean;
+   342→  }) {
+   343→    const b = await db.booking.create({
+   344→      data: {
+   345→        reference: `MSB-${String(Math.floor(Math.random() * 900000) + 100000)}`,
+   346→        customerId: opts.customer.id, agencyId: opts.agency.id, offerId: opts.offer.id,
+   347→        payRoute: opts.payRoute, status: opts.status, paymentStatus: opts.paymentStatus,
+   348→        customerName: opts.customer.name, customerPhone: opts.customer.phone!, customerEmail: opts.customer.email,
+   349→        originalPrice: opts.offer.originalPrice, discountAmount: opts.offer.originalPrice - opts.offer.discountedPrice,
+   350→        finalAmount: opts.offer.discountedPrice,
+   351→        totalCharged: opts.payRoute === "ONLINE" ? opts.offer.discountedPrice : 0,
+   352→        commissionPct: 8,
+   353→        commissionAmount: opts.payRoute === "ONLINE" ? Math.round(opts.offer.discountedPrice * 0.08) : 0,
+   354→        settlementAmount: opts.payRoute === "ONLINE" ? opts.offer.discountedPrice - Math.round(opts.offer.discountedPrice * 0.08) : 0,
+   355→        createdAt: days(-opts.daysAgo),
+   356→        redeemedAt: opts.redeemed ? days(-opts.daysAgo - 1) : null,
+   357→        completedAt: opts.status === "COMPLETED" ? days(-opts.daysAgo - 1) : null,
+   358→      },
+   359→    });
+   360→    if (opts.status !== "CANCELLED" && opts.status !== "EXPIRED") {
+   361→      await db.voucher.create({
+   362→        data: {
+   363→          bookingId: b.id,
+   364→          code: `MS-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+   365→          qrPayload: `MEDISAVE|${b.reference}`,
+   366→          expiresAt: opts.offer.expiresAt,
+   367→          status: opts.redeemed ? "REDEEMED" : "ACTIVE",
+   368→          redeemedAt: opts.redeemed ? days(-opts.daysAgo - 1) : null,
+   369→        },
+   370→      });
+   371→    }
+   372→    if (opts.payRoute === "ONLINE" && opts.paymentStatus !== "PENDING") {
+   373→      await db.payment.create({
+   374→        data: {
+   375→          bookingId: b.id, gateway: "SANDBOX", gatewayOrderId: `order_seed_${b.reference}`, gatewayPaymentId: `pay_seed_${b.reference}`,
+   376→          amount: b.totalCharged, status: opts.paymentStatus === "REFUNDED" ? "REFUNDED" : "SUCCESS",
+   377→          method: "UPI", completedAt: days(-opts.daysAgo),
+   378→        },
+   379→      });
+   380→    }
+   381→    if (opts.review) {
+   382→      await db.review.create({
+   383→        data: {
+   384→          bookingId: b.id, agencyId: opts.agency.id, customerId: opts.customer.id,
+   385→          rating: opts.review.rating, title: opts.review.title, comment: opts.review.comment, createdAt: days(-opts.daysAgo - 1),
+   386→        },
+   387→      });
+   388→    }
+   389→    return b;
+   390→  }
+   391→
+   392→  // Priya — Bangalore
+   393→  const b1 = await seedBooking({ customer: priya, agency: ll, offer: offers["lifeline-diagnostics"][0], payRoute: "ONLINE", status: "CONFIRMED", paymentStatus: "PAID_ONLINE", daysAgo: 2 });
+   394→  await seedBooking({ customer: priya, agency: sd, offer: offers["sunrise-dental-studio"][0], payRoute: "PAY_AT_AGENCY", status: "RESERVED", paymentStatus: "PAY_AT_AGENCY", daysAgo: 1 });
+   395→  await seedBooking({ customer: priya, agency: cs, offer: offers["clearsight-eye-care"][0], payRoute: "ONLINE", status: "COMPLETED", paymentStatus: "PAID_ONLINE", daysAgo: 20, redeemed: true, review: { rating: 5, title: "Smooth and professional", comment: "Booked through MediSave, showed the voucher, and the exam was done in 30 minutes. Clear pricing with no surprises." } });
+   396→  await seedBooking({ customer: priya, agency: agencies["novacare-family-clinic"], offer: offers["novacare-family-clinic"][0], payRoute: "PAY_AT_AGENCY", status: "CANCELLED", paymentStatus: "PAY_AT_AGENCY", daysAgo: 8 });
+   397→  // Rahul — Bangalore
+   398→  const b2 = await seedBooking({ customer: rahul, agency: wm, offer: offers["wellmove-physiotherapy"][0], payRoute: "ONLINE", status: "CONFIRMED", paymentStatus: "PAID_ONLINE", daysAgo: 1 });
+   399→  await seedBooking({ customer: rahul, agency: agencies["mediplus-chemist"], offer: offers["mediplus-chemist"][0], payRoute: "ONLINE", status: "REDEEMED", paymentStatus: "PAID_ONLINE", daysAgo: 15, redeemed: true, review: { rating: 4, title: "Handy discount", comment: "Redeemed the medicine discount without issues. Wish the cap was higher, but good value." } });
+   400→  // Others — history & ratings
+   401→  const reviewPool: Array<[number, string, string]> = [
+   402→    [5, "Great experience", "Offer matched exactly as listed. Staff verified the voucher politely."],
+   403→    [4, "Good value", "Saved a decent amount on the package. Would use MediSave again."],
+   404→    [5, "Very convenient", "Booking to redemption was seamless. Reports came on time."],
+   405→    [4, "Clean facility", "Professional staff and clear pricing. No hidden charges."],
+   406→    [5, "Highly recommended", "Easy booking and the team honoured every inclusion listed."],
+   407→    [4, "Smooth visit", "Showed the voucher code and was done quickly."],
+   408→  ];
+   409→  let rv = 0;
+   410→  for (const slug of Object.keys(agencies)) {
+   411→    const agency = agencies[slug];
+   412→    const agOffers = offers[slug];
+   413→    if (!agOffers || agOffers.length === 0 || agency.status !== "APPROVED") continue;
+   414→    const n = 2 + Math.floor(Math.random() * 2);
+   415→    for (let i = 0; i < n; i++) {
+   416→      const cust = demoCustomers[(rv + i) % demoCustomers.length];
+   417→      const r = reviewPool[rv % reviewPool.length];
+   418→      rv++;
+   419→      await seedBooking({
+   420→        customer: cust, agency, offer: agOffers[i % agOffers.length],
+   421→        payRoute: i % 2 === 0 ? "ONLINE" : "PAY_AT_AGENCY",
+   422→        status: "COMPLETED", paymentStatus: i % 2 === 0 ? "PAID_ONLINE" : "PAY_AT_AGENCY",
+   423→        daysAgo: 25 + Math.floor(Math.random() * 40), redeemed: true,
+   424→        review: { rating: r[0], title: r[1], comment: r[2] },
+   425→      });
+   426→    }
+   427→  }
+   428→
+   429→  // ── Payouts ─────────────────────────────────────────────────────────────────
+   430→  const redeemedOnline = await db.booking.findMany({
+   431→    where: { agencyId: ll.id, payRoute: "ONLINE", status: { in: ["REDEEMED", "COMPLETED"] }, payoutId: null },
+   432→  });
+   433→  if (redeemedOnline.length > 0) {
+   434→    const gross = redeemedOnline.reduce((s, b) => s + b.settlementAmount, 0);
+   435→    const commission = redeemedOnline.reduce((s, b) => s + b.commissionAmount, 0);
+   436→    await db.payout.create({
+   437→      data: {
+   438→        agencyId: ll.id, reference: `MSP-${Math.floor(Math.random() * 900000) + 100000}`,
+   439→        grossAmount: gross, commissionAmount: commission, tdsAmount: 0, netAmount: gross,
+   440→        status: "PENDING", scheduledDate: days(3),
+   441→        periodStart: days(-30), periodEnd: days(-2),
+   442→        bookings: { connect: redeemedOnline.map((b) => ({ id: b.id })) },
+   443→      },
+   444→    });
+   445→  }
+   446→
+   447→  // ── Coupons ─────────────────────────────────────────────────────────────────
+   448→  await db.coupon.createMany({
+   449→    data: [
+   450→      { code: "MEDI10", type: "PERCENT", value: 10, maxDiscount: R(200), appliesTo: "BOTH", description: "10% off (max ₹200)", validTo: days(30), usageLimit: 1000 },
+   451→      { code: "FIRST100", type: "FLAT", value: R(100), minAmount: R(500), appliesTo: "ONLINE", description: "₹100 off first online booking (min ₹500)", validTo: days(60), usageLimit: 500 },
+   452→      { code: "LAB50", type: "FLAT", value: R(50), minAmount: R(300), appliesTo: "PAY_AT_AGENCY", description: "₹50 off lab reservations (min ₹300)", validTo: days(45), usageLimit: 300 },
+   453→    ],
+   454→  });
+   455→
+   456→  // ── Support tickets ─────────────────────────────────────────────────────────
+   457→  await db.supportTicket.createMany({
+   458→    data: [
+   459→      { ticketNo: "MST-100001", userId: rahul.id, kind: "SUPPORT", name: "Rahul Verma", email: rahul.email, subject: "Can I reschedule my physio session?", category: "BOOKING", message: "I may not make it this Saturday. Can I visit on Sunday instead?", status: "OPEN", bookingRef: b2.reference },
+   460→      { ticketNo: "MST-100002", kind: "PARTNER_LEAD", name: "Rohit Malhotra", email: "rohit.m@example.com", phone: "+919812345699", subject: "Want to list our diagnostics centre", category: "PARTNER", message: "We run a diagnostics centre in Noida and would like to join MediSave.", status: "OPEN" },
+   461→      { ticketNo: "MST-100003", userId: priya.id, kind: "SUPPORT", name: "Priya Sharma", email: priya.email, subject: "Voucher code not showing", category: "ACCOUNT", message: "Fixed after re-login. Thank you.", status: "RESOLVED", reply: "This was resolved by signing out and back in.", repliedAt: days(-3) },
+   462→    ],
+   463→  });
+   464→
+   465→  // ── CMS content ─────────────────────────────────────────────────────────────
+   466→  await db.contentBlock.createMany({
+   467→    data: [
+   468→      { key: "hero", title: "Hero", bodyJson: JSON.stringify({
+   469→        badge: "Verified healthcare partners across India",
+   470→        headline: "Save on everyday healthcare, without the fine print",
+   471→        sub: "Discover genuine discounts at verified clinics, labs, hospitals, pharmacies and wellness centres near you. Book in minutes — pay online or at the agency.",
+   472→        searchPlaceholder: "Search clinics, labs, pharmacies, and health offers",
+   473→        cta: "Explore discounts",
+   474→      }) },
+   475→      { key: "how_it_works", title: "How MediSave works", bodyJson: JSON.stringify({ steps: [
+   476→        { n: 1, title: "Discover a health offer", body: "Search verified agencies near you, compare genuine discounts and read clear terms before you book." },
+   477→        { n: 2, title: "Choose how to pay", body: "Pay securely through MediSave, or reserve the offer and pay directly at the agency — your choice." },
+   478→        { n: 3, title: "Show your voucher at the agency", body: "Show your unique voucher code at the counter. The agency verifies and marks it redeemed." },
+   479→      ] }) },
+   480→      { key: "trust_strip", title: "Trust strip", bodyJson: JSON.stringify({ items: [
+   481→        { icon: "shield-check", title: "Verified partners", body: "Every agency is reviewed and verified before going live." },
+   482→        { icon: "file-text", title: "Transparent terms", body: "Discounts clearly state exclusions, expiry and conditions." },
+   483→        { icon: "lock", title: "Secure payment", body: "Online payments processed through a secure gateway." },
+   484→        { icon: "wallet", title: "Pay-at-agency option", body: "Reserve now and pay the agency directly when you visit." },
+   485→      ] }) },
+   486→      { key: "partner_banner", title: "Partner with MediSave", bodyJson: JSON.stringify({
+   487→        headline: "Partner with MediSave",
+   488→        sub: "Fill empty slots, reach new patients and get discovered by thousands searching for healthcare offers in your city.",
+   489→        cta: "Become a partner",
+   490→      }) },
+   491→    ],
+   492→  });
+   493→
+   494→  await db.testimonial.createMany({
+   495→    data: [
+   496→      { name: "Ananya S.", role: "Customer", city: "Bangalore", quote: "I saved ₹1,500 on a full-body checkup at a lab near me. The terms were clear and the voucher worked instantly.", rating: 5, sortOrder: 1 },
+   497→      { name: "Farhan K.", role: "Customer", city: "Bangalore", quote: "The pay-at-agency option is what sold me. I reserved the offer and paid at the clinic directly.", rating: 5, sortOrder: 2 },
+   498→      { name: "Dr. Kavita R.", role: "Partner (demo)", city: "Bangalore", quote: "As a clinic partner, the dashboard makes it easy to manage offers and validate vouchers at the front desk.", rating: 4, sortOrder: 3 },
+   499→    ],
+   500→  });
+   501→
+   502→  await db.faq.createMany({
+   503→    data: [
+   504→      { question: "What is MediSave?", answer: "MediSave is a discount discovery and booking platform for verified healthcare service providers — clinics, diagnostic labs, hospitals, dental and eye-care centres, pharmacies, physiotherapy and home healthcare providers. You browse genuine offers, book, and choose to pay online through MediSave or directly at the agency.", audience: "CUSTOMER", sortOrder: 1 },
+   505→      { question: "Does MediSave provide medical advice?", answer: "No. MediSave does not provide medical advice, diagnosis, consultation or emergency services. It only helps you discover discounts at verified providers. For emergencies, contact your local emergency service immediately.", audience: "CUSTOMER", sortOrder: 2 },
+   506→      { question: "How does “Pay at agency” work?", answer: "Choose an offer marked “Pay at agency”, reserve it, and show your voucher at the counter. You pay the discounted amount directly to the agency — MediSave does not collect that payment.", audience: "CUSTOMER", sortOrder: 3 },
+   507→      { question: "Can I cancel a booking?", answer: "Yes, subject to the cancellation window shown on each offer. Online payments are eligible for refunds as per policy; pay-at-agency reservations are cancellations only, since MediSave does not collect the agency payment.", audience: "CUSTOMER", sortOrder: 4 },
+   508→      { question: "Are the offers always available?", answer: "Offers have expiry dates, daily redemption caps and may have blackout dates. Always check the offer terms before booking.", audience: "CUSTOMER", sortOrder: 5 },
+   509→      { question: "How do I get a refund?", answer: "For eligible online bookings cancelled within the policy window, refunds are initiated to the original payment method and typically reflect in 5–7 business days. You can track status in My Bookings.", audience: "CUSTOMER", sortOrder: 6 },
+   510→      { question: "How do agencies join MediSave?", answer: "Register as an agency partner, complete your profile with business details and verification documents, and submit for approval. Once approved, you can create offers and start receiving bookings.", audience: "PARTNER", sortOrder: 1 },
+   511→      { question: "When do I receive payouts?", answer: "Online bookings are settled to your pending balance after platform commission. Payouts are released as per the configured payout schedule (default: every 7 days after redemption).", audience: "PARTNER", sortOrder: 2 },
+   512→    ],
+   513→  });
+   514→
+   515→  // City landing pages (CMS)
+   516→  await db.cityLanding.createMany({
+   517→    data: [
+   518→      { slug: "diagnostic-discounts-in-bangalore", cityId: blr.city.id, headline: "Diagnostic discounts in Bangalore", subtext: "Verified labs and imaging centres across Koramangala, Indiranagar, Whitefield and more — with clear, capped discounts.", metaTitle: "Diagnostic Test Discounts in Bangalore | MediSave", metaDescription: "Compare verified diagnostic and lab offers in Bangalore. Transparent pricing, verified partners, pay online or at the centre." },
+   519→      { slug: "dental-offers-in-bangalore", cityId: blr.city.id, headline: "Dental offers in Bangalore", subtext: "Cleaning, consultations and whitening at verified dental studios across Bangalore — with published expiry dates and terms.", metaTitle: "Dental Discounts in Bangalore | MediSave", metaDescription: "Discover dental offers at verified clinics in Bangalore. Transparent terms, verified partners, pay at clinic option available." },
+   520→      { slug: "health-checkups-in-bangalore", cityId: blr.city.id, headline: "Health checkup offers in Bangalore", subtext: "Preventive health packages at verified hospitals and labs in Bangalore.", metaTitle: "Health Checkup Discounts in Bangalore | MediSave", metaDescription: "Verified health checkup offers in Bangalore with clear terms and pay-at-agency options." },
+   521→    ],
+   522→  });
+   523→
+   524→  // ── Automations / notifications demo trail ──────────────────────────────────
+   525→  await db.notification.createMany({
+   526→    data: [
+   527→      { userId: priya.id, audience: "CUSTOMER", title: "Booking confirmed — voucher ready", body: `Your booking ${b1.reference} at LifeLine Diagnostics is confirmed. Show your voucher before the offer expires.`, type: "BOOKING", link: `#/booking/${b1.reference}` },
+   528→      { userId: admin.id, audience: "ADMIN", title: "2 agency applications awaiting review", body: "SmileCraft Dental Care and Vitality Physio & Rehab submitted applications.", type: "AGENCY", link: "#/admin/agencies" },
+   529→      { userId: partners["lifeline-diagnostics"].id, audience: "AGENCY", title: "Payout scheduled", body: "Your settlement is queued for release as per the 7-day payout schedule.", type: "PAYOUT", link: "#/partner/payouts" },
+   530→    ],
+   531→  });
+   532→
+   533→  await db.auditLog.createMany({
+   534→    data: [
+   535→      { actorId: admin.id, actorRole: "ADMIN", actorName: "MediSave Admin", action: "AGENCY_APPROVED", entityType: "Agency", entityId: agencies["lifeline-diagnostics"].id, metaJson: JSON.stringify({ name: "LifeLine Diagnostics" }), createdAt: days(-88) },
+   536→      { actorId: admin.id, actorRole: "ADMIN", actorName: "MediSave Admin", action: "AGENCY_APPROVED", entityType: "Agency", entityId: agencies["primescan-advanced-imaging"].id, metaJson: JSON.stringify({ name: "PrimeScan Advanced Imaging" }), createdAt: days(-80) },
+   537→      { actorId: admin.id, actorRole: "ADMIN", actorName: "MediSave Admin", action: "SETTINGS_UPDATED", entityType: "Settings", entityId: "platform", metaJson: JSON.stringify({ commissionPct: 8 }), createdAt: days(-60) },
+   538→    ],
+   539→  });
+   540→
+   541→  await db.abandonedCheckout.create({
+   542→    data: { offerId: offers["lifeline-diagnostics"][1].id, name: "Kabir S.", email: "kabir.s@example.com", phone: "+919812345688", stepReached: 3, consent: true, createdAt: days(-1) },
+   543→  });
+   544→
+   545→  await db.savedItem.createMany({
+   546→    data: [
+   547→      { customerId: priya.id, type: "AGENCY", agencyId: ll.id },
+   548→      { customerId: priya.id, type: "OFFER", offerId: offers["primescan-advanced-imaging"][0].id },
+   549→      { customerId: rahul.id, type: "AGENCY", agencyId: wm.id },
+   550→    ],
+   551→  });
+   552→
+   553→  console.log("Seed complete:");
+   554→  console.log(`  Categories: ${await db.category.count()}`);
+   555→  console.log(`  Cities: ${await db.city.count()} | Localities: ${await db.locality.count()}`);
+   556→  console.log(`  Agencies: ${await db.agency.count()} | Offers: ${await db.offer.count()}`);
+   557→  console.log(`  Users: ${await db.user.count()} | Bookings: ${await db.booking.count()} | Reviews: ${await db.review.count()}`);
+   558→  console.log("\nDemo logins:");
+   559→  console.log("  Admin:    admin@medisave.example / Admin@123");
+   560→  console.log("  Customer: priya.sharma@example.com / Customer@123");
+   561→  console.log("  Partner:  partner2@lifeline.example.com / Partner@123");
+   562→}
+   563→
+   564→main()
+   565→  .catch((e) => {
+   566→    console.error(e);
+   567→    process.exit(1);
+   568→  })
+   569→  .finally(() => db.$disconnect());
+   570→

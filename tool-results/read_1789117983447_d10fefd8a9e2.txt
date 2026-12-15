@@ -1,0 +1,897 @@
+     1→"use client";
+     2→
+     3→import * as React from "react";
+     4→import { toast } from "sonner";
+     5→import {
+     6→  BadgePercent, CalendarDays, Check, ChevronLeft, ChevronRight, CircleAlert, CreditCard, Landmark,
+     7→  Loader2, Lock, PartyPopper, ShieldCheck, Smartphone, Tag, TicketPercent, Wallet, X,
+     8→} from "lucide-react";
+     9→import { cn } from "@/lib/utils";
+    10→import { formatINR } from "@/lib/money";
+    11→import { api, ApiError } from "@/lib/client/api";
+    12→import { navigate } from "@/lib/client/router";
+    13→import { useApp } from "@/lib/client/store";
+    14→import {
+    15→  DiscountBadge, ErrorState, PayLabels, VerifiedBadge, RatingStars, CardSkeleton, EmptyState,
+    16→} from "@/components/shared/bits";
+    17→import { Button } from "@/components/ui/button";
+    18→import { Input } from "@/components/ui/input";
+    19→import { Label } from "@/components/ui/label";
+    20→import { Checkbox } from "@/components/ui/checkbox";
+    21→import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+    22→import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+    23→import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+    24→import { Separator } from "@/components/ui/separator";
+    25→
+    26→// ─── Checkout: 4-step booking wizard (Review → Details → Payment → Confirm) ──
+    27→
+    28→interface OfferDetail {
+    29→  offer: {
+    30→    id: string;
+    31→    title: string;
+    32→    description: string | null;
+    33→    originalPrice: number;
+    34→    discountedPrice: number;
+    35→    discountPct: number;
+    36→    payRoute: string;
+    37→    dailyCap: number | null;
+    38→    combinable: boolean;
+    39→    expiresAt: string;
+    40→    inclusions: string[];
+    41→    exclusions: string[];
+    42→    terms: string[];
+    43→    blackoutDates: string[];
+    44→  };
+    45→  agency: {
+    46→    id: string;
+    47→    slug: string;
+    48→    name: string;
+    49→    verified: boolean;
+    50→    ratingAvg: number;
+    51→    ratingCount: number;
+    52→    coverTheme: string;
+    53→    logoText: string | null;
+    54→    locality?: { name: string } | null;
+    55→    city?: { name: string } | null;
+    56→    category?: { name: string; icon: string } | null;
+    57→  };
+    58→  expired: boolean;
+    59→}
+    60→
+    61→interface BookingBreakdown {
+    62→  originalPrice: number;
+    63→  discountAmount: number;
+    64→  finalAmount: number;
+    65→  platformFee: number;
+    66→  tax: number;
+    67→  totalCharged: number;
+    68→  bookingFee: number;
+    69→  taxLabel: string;
+    70→}
+    71→
+    72→type PayRoute = "ONLINE" | "PAY_AT_AGENCY";
+    73→type PayMethod = "UPI" | "CARD" | "NETBANKING";
+    74→
+    75→const STEPS = ["Review", "Your details", "Payment", "Confirm"] as const;
+    76→
+    77→const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+    78→const PHONE_RE = /^[6-9]\d{9}$/;
+    79→const COUPON_RE = /^[A-Z0-9]{3,20}$/;
+    80→
+    81→function normalisePhone(raw: string): string {
+    82→  return raw.replace(/[\s-]/g, "").replace(/^\+91/, "").replace(/^91(?=\d{10}$)/, "");
+    83→}
+    84→
+    85→function fmtDate(iso: string | Date): string {
+    86→  return new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+    87→}
+    88→
+    89→/** Exactly matches the server-side payNote template (see api/bookings POST) */
+    90→function payAtAgencyNote(finalAmountPaise: number, agencyName: string): string {
+    91→  return `You will pay ₹${(finalAmountPaise / 100).toLocaleString("en-IN")} directly to ${agencyName} when you visit. MediSave does not collect this payment.`;
+    92→}
+    93→
+    94→export default function CheckoutPage({ offerId }: { offerId: string }) {
+    95→  const { ready, user, boot } = useApp();
+    96→
+    97→  const [data, setData] = React.useState<OfferDetail | null>(null);
+    98→  const [loadState, setLoadState] = React.useState<"loading" | "ready" | "gone" | "error">("loading");
+    99→  const [loadErr, setLoadErr] = React.useState("");
+   100→
+   101→  const [step, setStep] = React.useState(1);
+   102→  const [name, setName] = React.useState("");
+   103→  const [phone, setPhone] = React.useState("");
+   104→  const [email, setEmail] = React.useState("");
+   105→  const [remindConsent, setRemindConsent] = React.useState(false);
+   106→  const [detailErrors, setDetailErrors] = React.useState<{ name?: string; phone?: string; email?: string }>({});
+   107→  const [reminding, setReminding] = React.useState(false);
+   108→
+   109→  const [payRoute, setPayRoute] = React.useState<PayRoute | null>(null);
+   110→  const [couponInput, setCouponInput] = React.useState("");
+   111→  const [coupon, setCoupon] = React.useState("");
+   112→  const [agree, setAgree] = React.useState(false);
+   113→
+   114→  const [creating, setCreating] = React.useState(false);
+   115→  // Platform fee preview — the operator may configure a convenience fee + tax on it.
+   116→  // Populated from server data when available; lines render only when > 0.
+   117→  const [feePreview, setFeePreview] = React.useState<{ platformFee: number; tax: number }>({ platformFee: 0, tax: 0 });
+   118→  const [paySheet, setPaySheet] = React.useState<{ open: boolean; bookingId: string; reference: string; orderId: string; amount: number; gateway: string } | null>(null);
+   119→  const [method, setMethod] = React.useState<PayMethod>("UPI");
+   120→  const [paying, setPaying] = React.useState(false);
+   121→
+   122→  const taxLabel = boot?.publicSettings.taxLabel ?? "GST";
+   123→
+   124→  // Prefill contact details from the session user
+   125→  React.useEffect(() => {
+   126→    if (user) {
+   127→      setName((v) => v || user.name || "");
+   128→      setPhone((v) => v || user.phone || "");
+   129→      setEmail((v) => v || user.email || "");
+   130→    }
+   131→  }, [user]);
+   132→
+   133→  async function load() {
+   134→    setLoadState("loading");
+   135→    setLoadErr("");
+   136→    try {
+   137→      const d = await api.get<OfferDetail>(`/api/public/offers/${offerId}`);
+   138→      if (d.expired) {
+   139→        setLoadState("gone");
+   140→        return;
+   141→      }
+   142→      setData(d);
+   143→      setPayRoute(d.offer.payRoute === "PAY_AT_AGENCY" ? "PAY_AT_AGENCY" : "ONLINE");
+   144→      setLoadState("ready");
+   145→    } catch (e) {
+   146→      if (e instanceof ApiError && (e.status === 404 || e.status === 410)) setLoadState("gone");
+   147→      else {
+   148→        setLoadErr(e instanceof Error ? e.message : "Could not load this offer.");
+   149→        setLoadState("error");
+   150→      }
+   151→    }
+   152→  }
+   153→
+   154→  React.useEffect(() => {
+   155→    if (ready) load();
+   156→  }, [ready, offerId]);
+   157→
+   158→  // ── Sign-in guard (page.tsx normally guards; be safe) ───────────────────────
+   159→  if (ready && !user) {
+   160→    return (
+   161→      <div className="mx-auto max-w-md px-4 py-16 sm:py-24">
+   162→        <EmptyState
+   163→          icon={Lock}
+   164→          title="Sign in to continue booking"
+   165→          body="You need a MediSave account to book this offer. It only takes a minute."
+   166→          action={
+   167→            <Button onClick={() => navigate(`/signin?next=${encodeURIComponent(`/checkout/${offerId}`)}`)} className="min-h-12 rounded-xl px-6 text-base">
+   168→              Sign in to continue
+   169→            </Button>
+   170→          }
+   171→        />
+   172→      </div>
+   173→    );
+   174→  }
+   175→
+   176→  if (loadState === "loading") {
+   177→    return (
+   178→      <div className="mx-auto max-w-3xl space-y-4 px-4 py-8">
+   179→        <CardSkeleton />
+   180→        <CardSkeleton />
+   181→      </div>
+   182→    );
+   183→  }
+   184→
+   185→  if (loadState === "gone") {
+   186→    return (
+   187→      <div className="mx-auto max-w-xl px-4 py-12">
+   188→        <ErrorState
+   189→          title="This offer is no longer available"
+   190→          body="It may have expired or been removed by the agency. Explore other verified offers near you."
+   191→        />
+   192→        <div className="mt-5 text-center">
+   193→          <Button onClick={() => navigate("/search")} variant="outline" className="min-h-12 rounded-xl px-6">
+   194→            Browse offers
+   195→          </Button>
+   196→        </div>
+   197→      </div>
+   198→    );
+   199→  }
+   200→
+   201→  if (loadState === "error" || !data) {
+   202→    return (
+   203→      <div className="mx-auto max-w-xl px-4 py-12">
+   204→        <ErrorState title="Could not load checkout" body={loadErr} onRetry={load} />
+   205→      </div>
+   206→    );
+   207→  }
+   208→
+   209→  const { offer, agency } = data;
+   210→  const onlineAllowed = offer.payRoute === "ONLINE" || offer.payRoute === "BOTH";
+   211→  const agencyAllowed = offer.payRoute === "PAY_AT_AGENCY" || offer.payRoute === "BOTH";
+   212→
+   213→  function validateDetails(): boolean {
+   214→    const e: { name?: string; phone?: string; email?: string } = {};
+   215→    if (name.trim().length < 2) e.name = "Please enter the name for this booking.";
+   216→    if (!PHONE_RE.test(normalisePhone(phone))) e.phone = "Enter a valid 10-digit Indian mobile number starting with 6–9.";
+   217→    if (!EMAIL_RE.test(email.trim())) e.email = "Enter a valid email address.";
+   218→    setDetailErrors(e);
+   219→    return Object.keys(e).length === 0;
+   220→  }
+   221→
+   222→  async function saveAndRemind() {
+   223→    if (!validateDetails()) return;
+   224→    setReminding(true);
+   225→    try {
+   226→      await api.post("/api/abandoned", {
+   227→        offerId: offer.id,
+   228→        stepReached: 2,
+   229→        name: name.trim(),
+   230→        email: email.trim(),
+   231→        phone: normalisePhone(phone),
+   232→        consent: remindConsent,
+   233→      });
+   234→      toast.success("We'll remind you to complete this booking");
+   235→      navigate("/");
+   236→    } catch {
+   237→      toast.error("Could not save your reminder. Please try again.");
+   238→    } finally {
+   239→      setReminding(false);
+   240→    }
+   241→  }
+   242→
+   243→  function applyCoupon() {
+   244→    const code = couponInput.trim().toUpperCase();
+   245→    if (!code) {
+   246→      toast.error("Enter a coupon code first.");
+   247→      return;
+   248→    }
+   249→    if (!COUPON_RE.test(code)) {
+   250→      toast.error("Coupon codes are 3–20 letters or numbers.");
+   251→      return;
+   252→    }
+   253→    setCoupon(code);
+   254→    toast.success(`Coupon ${code} noted — it will be validated when you confirm.`);
+   255→  }
+   256→
+   257→  async function confirmBooking() {
+   258→    if (!payRoute) {
+   259→      toast.error("Choose a payment method first.");
+   260→      setStep(3);
+   261→      return;
+   262→    }
+   263→    setCreating(true);
+   264→    try {
+   265→      const res = await api.post<{
+   266→        booking: { id: string; reference: string; payNote?: string };
+   267→        payment?: { id: string; gatewayOrderId: string; amount: number; gateway: string };
+   268→        breakdown: BookingBreakdown;
+   269→      }>("/api/bookings", {
+   270→        offerId: offer.id,
+   271→        payRoute,
+   272→        customerName: name.trim(),
+   273→        customerPhone: normalisePhone(phone),
+   274→        customerEmail: email.trim(),
+   275→        ...(coupon ? { couponCode: coupon } : {}),
+   276→      });
+   277→
+   278→      if (payRoute === "ONLINE" && res.payment) {
+   279→        setFeePreview({ platformFee: res.breakdown?.platformFee ?? 0, tax: res.breakdown?.tax ?? 0 });
+   280→        setPaySheet({
+   281→          open: true,
+   282→          bookingId: res.booking.id,
+   283→          reference: res.booking.reference,
+   284→          orderId: res.payment.gatewayOrderId,
+   285→          amount: res.payment.amount,
+   286→          gateway: res.payment.gateway,
+   287→        });
+   288→      } else {
+   289→        toast.success("Reservation confirmed");
+   290→        navigate(`/booking-success/${res.booking.reference}`, { replace: true });
+   291→      }
+   292→    } catch (e) {
+   293→      if (e instanceof ApiError) {
+   294→        if (e.status === 401) {
+   295→          toast.error("Your session expired. Please sign in again.");
+   296→          navigate(`/signin?next=${encodeURIComponent(`/checkout/${offerId}`)}`);
+   297→          return;
+   298→        }
+   299→        toast.error(e.message);
+   300→      } else {
+   301→        toast.error("Could not create your booking. Please try again.");
+   302→      }
+   303→    } finally {
+   304→      setCreating(false);
+   305→    }
+   306→  }
+   307→
+   308→  async function payNow() {
+   309→    if (!paySheet) return;
+   310→    setPaying(true);
+   311→    try {
+   312→      await api.post<{ success: boolean; message: string }>("/api/payments/pay", {
+   313→        bookingId: paySheet.bookingId,
+   314→        method,
+   315→      });
+   316→      toast.success("Payment successful");
+   317→      navigate(`/booking-success/${paySheet.reference}`, { replace: true });
+   318→    } catch (e) {
+   319→      toast.error(e instanceof Error ? e.message : "Payment failed. No money has left your account in sandbox mode.");
+   320→    } finally {
+   321→      setPaying(false);
+   322→    }
+   323→  }
+   324→
+   325→  const effectiveDiscount = Math.max(0, offer.originalPrice - offer.discountedPrice);
+   326→
+   327→  return (
+   328→    <div className="mx-auto max-w-3xl px-4 py-6 sm:py-10">
+   329→      {/* Header + stepper */}
+   330→      <div className="mb-6">
+   331→        <button onClick={() => navigate(`/agency/${agency.slug}?offer=${offer.id}`)} className="mb-3 inline-flex min-h-11 items-center gap-1 text-sm font-medium text-muted-foreground transition hover:text-primary">
+   332→          <ChevronLeft className="h-4 w-4" /> Back to offer
+   333→        </button>
+   334→        <h1 className="navy-heading text-2xl">Complete your booking</h1>
+   335→        <ol className="mt-5 flex items-center" aria-label="Checkout progress">
+   336→          {STEPS.map((label, i) => {
+   337→            const n = i + 1;
+   338→            const done = step > n;
+   339→            const current = step === n;
+   340→            return (
+   341→              <li key={label} className={cn("flex items-center", i < STEPS.length - 1 && "flex-1")}>
+   342→                <div className="flex flex-col items-center gap-1">
+   343→                  <span
+   344→                    aria-current={current ? "step" : undefined}
+   345→                    className={cn(
+   346→                      "grid h-8 w-8 place-items-center rounded-full text-xs font-bold transition",
+   347→                      done && "bg-primary text-primary-foreground",
+   348→                      current && "border-2 border-primary bg-white text-primary",
+   349→                      !done && !current && "border border-border bg-white text-muted-foreground"
+   350→                    )}
+   351→                  >
+   352→                    {done ? <Check className="h-4 w-4" /> : n}
+   353→                  </span>
+   354→                  <span className={cn("hidden text-[11px] font-medium sm:block", current ? "text-foreground" : "text-muted-foreground")}>
+   355→                    {label}
+   356→                  </span>
+   357→                  <span className={cn("text-[11px] font-medium sm:hidden", current ? "text-foreground" : "text-transparent")}>{label}</span>
+   358→                </div>
+   359→                {i < STEPS.length - 1 && <div className={cn("mx-2 mb-0 h-0.5 flex-1 rounded sm:mb-5", done ? "bg-primary" : "bg-border")} aria-hidden />}
+   360→              </li>
+   361→            );
+   362→          })}
+   363→        </ol>
+   364→      </div>
+   365→
+   366→      {/* ── Step 1: Review offer ─────────────────────────────────────────────── */}
+   367→      {step === 1 && (
+   368→        <div className="space-y-4">
+   369→          <div className="card-soft p-5 sm:p-6">
+   370→            <div className="flex flex-wrap items-center gap-2">
+   371→              <PayLabels payRoute={offer.payRoute} />
+   372→              <DiscountBadge pct={offer.discountPct} />
+   373→              {offer.combinable && (
+   374→                <span className="inline-flex items-center gap-1 rounded-md bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+   375→                  <TicketPercent className="h-3 w-3" /> Coupons combinable
+   376→                </span>
+   377→              )}
+   378→            </div>
+   379→            <h2 className="navy-heading mt-3 text-lg leading-snug sm:text-xl">{offer.title}</h2>
+   380→            <div className="mt-2 flex flex-wrap items-center gap-2">
+   381→              <span className="grid h-9 w-9 place-items-center rounded-lg bg-accent text-xs font-bold text-primary">{agency.logoText ?? "MS"}</span>
+   382→              <span className="text-sm font-semibold text-foreground">{agency.name}</span>
+   383→              <VerifiedBadge verified={agency.verified} />
+   384→              <RatingStars value={agency.ratingAvg} count={agency.ratingCount} />
+   385→            </div>
+   386→            <p className="mt-1 text-xs text-muted-foreground">
+   387→              {[agency.category?.name, agency.locality?.name ?? agency.city?.name].filter(Boolean).join(" · ")}
+   388→            </p>
+   389→
+   390→            <Separator className="my-4" />
+   391→
+   392→            <div className="flex flex-wrap items-end justify-between gap-3">
+   393→              <div>
+   394→                <div className="flex flex-wrap items-baseline gap-2">
+   395→                  <span className="text-2xl font-bold text-foreground">{formatINR(offer.discountedPrice)}</span>
+   396→                  <span className="text-sm line-through opacity-50">{formatINR(offer.originalPrice)}</span>
+   397→                  <DiscountBadge pct={offer.discountPct} />
+   398→                </div>
+   399→                <p className="mt-1 text-xs text-muted-foreground">You save {formatINR(effectiveDiscount)} with this offer</p>
+   400→              </div>
+   401→              <div className="rounded-xl bg-secondary px-3.5 py-2 text-xs">
+   402→                <p className="flex items-center gap-1.5 font-medium text-foreground">
+   403→                  <CalendarDays className="h-3.5 w-3.5 text-primary" /> Valid till {fmtDate(offer.expiresAt)}
+   404→                </p>
+   405→              </div>
+   406→            </div>
+   407→
+   408→            {offer.inclusions.length > 0 && (
+   409→              <ul className="mt-4 space-y-1.5">
+   410→                {offer.inclusions.slice(0, 3).map((inc, i) => (
+   411→                  <li key={i} className="flex items-start gap-2 text-sm text-foreground">
+   412→                    <Check className="mt-0.5 h-4 w-4 shrink-0 text-success" /> {inc}
+   413→                  </li>
+   414→                ))}
+   415→                {offer.inclusions.length > 3 && <li className="text-xs text-muted-foreground">+ {offer.inclusions.length - 3} more in the full terms below</li>}
+   416→              </ul>
+   417→            )}
+   418→
+   419→            {((offer.inclusions.length > 3 || offer.exclusions.length > 0 || offer.terms.length > 0) || offer.blackoutDates.length > 0) && (
+   420→              <Collapsible className="mt-4">
+   421→                <CollapsibleTrigger className="group flex min-h-11 w-full items-center justify-between rounded-xl bg-secondary px-3.5 py-2.5 text-sm font-semibold text-foreground transition hover:bg-accent">
+   422→                  View terms &amp; conditions
+   423→                  <ChevronRight className="h-4 w-4 transition-transform group-data-[state=open]:rotate-90" />
+   424→                </CollapsibleTrigger>
+   425→                <CollapsibleContent className="mt-3 space-y-4 rounded-xl border border-border p-4 text-sm">
+   426→                  {offer.inclusions.length > 0 && (
+   427→                    <div>
+   428→                      <p className="mb-1.5 font-semibold text-success">What's included</p>
+   429→                      <ul className="space-y-1">
+   430→                        {offer.inclusions.map((t, i) => (
+   431→                          <li key={i} className="flex items-start gap-2 text-muted-foreground">
+   432→                            <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" /> {t}
+   433→                          </li>
+   434→                        ))}
+   435→                      </ul>
+   436→                    </div>
+   437→                  )}
+   438→                  {offer.exclusions.length > 0 && (
+   439→                    <div>
+   440→                      <p className="mb-1.5 font-semibold text-red-600">Not included</p>
+   441→                      <ul className="space-y-1">
+   442→                        {offer.exclusions.map((t, i) => (
+   443→                          <li key={i} className="flex items-start gap-2 text-muted-foreground">
+   444→                            <X className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" /> {t}
+   445→                          </li>
+   446→                        ))}
+   447→                      </ul>
+   448→                    </div>
+   449→                  )}
+   450→                  {offer.terms.length > 0 && (
+   451→                    <div>
+   452→                      <p className="mb-1.5 font-semibold text-foreground">Terms of use</p>
+   453→                      <ul className="list-decimal space-y-1 pl-4 text-muted-foreground">
+   454→                        {offer.terms.map((t, i) => (
+   455→                          <li key={i}>{t}</li>
+   456→                        ))}
+   457→                      </ul>
+   458→                    </div>
+   459→                  )}
+   460→                  {offer.blackoutDates.length > 0 && (
+   461→                    <div>
+   462→                      <p className="mb-1.5 font-semibold text-foreground">Blackout dates</p>
+   463→                      <p className="text-muted-foreground">{offer.blackoutDates.join(", ")}</p>
+   464→                    </div>
+   465→                  )}
+   466→                </CollapsibleContent>
+   467→              </Collapsible>
+   468→            )}
+   469→          </div>
+   470→
+   471→          <StepActions
+   472→            onNext={() => setStep(2)}
+   473→            nextLabel="Continue"
+   474→            hint="No payment is taken on this step."
+   475→          />
+   476→        </div>
+   477→      )}
+   478→
+   479→      {/* ── Step 2: Your details ─────────────────────────────────────────────── */}
+   480→      {step === 2 && (
+   481→        <div className="space-y-4">
+   482→          <div className="card-soft p-5 sm:p-6">
+   483→            <h2 className="navy-heading text-lg">Booking details</h2>
+   484→            <p className="mt-1 text-sm text-muted-foreground">
+   485→              We share these with {agency.name} so they can welcome you. That's all we use them for.
+   486→            </p>
+   487→            <div className="mt-5 space-y-4">
+   488→              <div className="space-y-1.5">
+   489→                <Label htmlFor="ck-name">Full name</Label>
+   490→                <Input
+   491→                  id="ck-name"
+   492→                  autoComplete="name"
+   493→                  value={name}
+   494→                  onChange={(e) => setName(e.target.value)}
+   495→                  placeholder="e.g. Priya Sharma"
+   496→                  className="h-12 rounded-xl text-base"
+   497→                  aria-invalid={!!detailErrors.name}
+   498→                />
+   499→                {detailErrors.name && <p className="text-xs text-red-600">{detailErrors.name}</p>}
+   500→              </div>
+   501→              <div className="space-y-1.5">
+   502→                <Label htmlFor="ck-phone">Mobile number</Label>
+   503→                <div className="relative">
+   504→                  <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm font-medium text-muted-foreground">+91</span>
+   505→                  <Input
+   506→                    id="ck-phone"
+   507→                    type="tel"
+   508→                    inputMode="numeric"
+   509→                    autoComplete="tel-national"
+   510→                    maxLength={11}
+   511→                    value={phone}
+   512→                    onChange={(e) => setPhone(e.target.value.replace(/[^\d\s]/g, ""))}
+   513→                    placeholder="98765 43210"
+   514→                    className="h-12 rounded-xl pl-11 text-base"
+   515→                    aria-invalid={!!detailErrors.phone}
+   516→                  />
+   517→                </div>
+   518→                {detailErrors.phone && <p className="text-xs text-red-600">{detailErrors.phone}</p>}
+   519→              </div>
+   520→              <div className="space-y-1.5">
+   521→                <Label htmlFor="ck-email">Email</Label>
+   522→                <Input
+   523→                  id="ck-email"
+   524→                  type="email"
+   525→                  inputMode="email"
+   526→                  autoComplete="email"
+   527→                  value={email}
+   528→                  onChange={(e) => setEmail(e.target.value)}
+   529→                  placeholder="you@example.com"
+   530→                  className="h-12 rounded-xl text-base"
+   531→                  aria-invalid={!!detailErrors.email}
+   532→                />
+   533→                {detailErrors.email && <p className="text-xs text-red-600">{detailErrors.email}</p>}
+   534→                <p className="text-xs text-muted-foreground">Your voucher and booking confirmation go here.</p>
+   535→              </div>
+   536→            </div>
+   537→          </div>
+   538→
+   539→          <div className="rounded-2xl border border-dashed border-border bg-secondary/60 p-4 sm:p-5">
+   540→            <label className="flex min-h-11 cursor-pointer items-start gap-3 text-sm leading-snug text-foreground">
+   541→              <Checkbox
+   542→                checked={remindConsent}
+   543→                onCheckedChange={(v) => setRemindConsent(v === true)}
+   544→                className="mt-0.5"
+   545→                aria-label="Send me a reminder if I don't complete this booking"
+   546→              />
+   547→              <span>
+   548→                Send me a reminder if I don't complete this booking (optional)
+   549→                <span className="block text-xs text-muted-foreground">One friendly email — no marketing unless you opted in.</span>
+   550→              </span>
+   551→            </label>
+   552→            <Button
+   553→              type="button"
+   554→              variant="outline"
+   555→              onClick={saveAndRemind}
+   556→              disabled={reminding}
+   557→              className="mt-3 min-h-12 w-full rounded-xl sm:w-auto sm:px-6"
+   558→            >
+   559→              {reminding ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <PartyPopper className="h-4 w-4" aria-hidden />}
+   560→              Save &amp; remind me later
+   561→            </Button>
+   562→          </div>
+   563→
+   564→          <StepActions onBack={() => setStep(1)} onNext={() => validateDetails() && setStep(3)} nextLabel="Continue to payment" />
+   565→        </div>
+   566→      )}
+   567→
+   568→      {/* ── Step 3: Payment method ───────────────────────────────────────────── */}
+   569→      {step === 3 && (
+   570→        <div className="space-y-4">
+   571→          <div className="card-soft p-5 sm:p-6">
+   572→            <h2 className="navy-heading text-lg">How would you like to pay?</h2>
+   573→            <p className="mt-1 text-sm text-muted-foreground">Choose the option that suits you — both lock in the discounted price.</p>
+   574→            <div className="mt-4 grid gap-3">
+   575→              {onlineAllowed && (
+   576→                <button
+   577→                  type="button"
+   578→                  role="radio"
+   579→                  aria-checked={payRoute === "ONLINE"}
+   580→                  onClick={() => setPayRoute("ONLINE")}
+   581→                  className={cn(
+   582→                    "flex items-start gap-3.5 rounded-2xl border-2 p-4 text-left transition",
+   583→                    payRoute === "ONLINE" ? "border-primary bg-accent/50" : "border-border bg-white hover:border-primary/40"
+   584→                  )}
+   585→                >
+   586→                  <span className={cn("grid h-11 w-11 shrink-0 place-items-center rounded-xl", payRoute === "ONLINE" ? "bg-primary text-primary-foreground" : "bg-accent text-primary")}>
+   587→                    <ShieldCheck className="h-5.5 w-5.5" />
+   588→                  </span>
+   589→                  <span className="min-w-0 flex-1">
+   590→                    <span className="flex flex-wrap items-center gap-2">
+   591→                      <span className="font-semibold text-foreground">Pay through MediSave</span>
+   592→                      <span className="rounded-full bg-success-soft px-2 py-0.5 text-[10px] font-bold text-success">Secure online payment</span>
+   593→                    </span>
+   594→                    <span className="mt-1 block text-sm text-muted-foreground">Pay the discounted amount now and get an instant voucher.</span>
+   595→                  </span>
+   596→                  <span className={cn("mt-1 grid h-5 w-5 shrink-0 place-items-center rounded-full border-2", payRoute === "ONLINE" ? "border-primary bg-primary text-white" : "border-border")}>
+   597→                    {payRoute === "ONLINE" && <Check className="h-3 w-3" />}
+   598→                  </span>
+   599→                </button>
+   600→              )}
+   601→              {agencyAllowed && (
+   602→                <button
+   603→                  type="button"
+   604→                  role="radio"
+   605→                  aria-checked={payRoute === "PAY_AT_AGENCY"}
+   606→                  onClick={() => setPayRoute("PAY_AT_AGENCY")}
+   607→                  className={cn(
+   608→                    "flex items-start gap-3.5 rounded-2xl border-2 p-4 text-left transition",
+   609→                    payRoute === "PAY_AT_AGENCY" ? "border-primary bg-accent/50" : "border-border bg-white hover:border-primary/40"
+   610→                  )}
+   611→                >
+   612→                  <span className={cn("grid h-11 w-11 shrink-0 place-items-center rounded-xl", payRoute === "PAY_AT_AGENCY" ? "bg-primary text-primary-foreground" : "bg-accent text-primary")}>
+   613→                    <Wallet className="h-5.5 w-5.5" />
+   614→                  </span>
+   615→                  <span className="min-w-0 flex-1">
+   616→                    <span className="flex flex-wrap items-center gap-2">
+   617→                      <span className="font-semibold text-foreground">Pay at agency</span>
+   618→                      <span className="rounded-full bg-secondary px-2 py-0.5 text-[10px] font-bold text-muted-foreground">No online payment</span>
+   619→                    </span>
+   620→                    <span className="mt-1 block text-sm text-muted-foreground">Reserve now, pay the discounted amount directly at the counter when you visit.</span>
+   621→                  </span>
+   622→                  <span className={cn("mt-1 grid h-5 w-5 shrink-0 place-items-center rounded-full border-2", payRoute === "PAY_AT_AGENCY" ? "border-primary bg-primary text-white" : "border-border")}>
+   623→                    {payRoute === "PAY_AT_AGENCY" && <Check className="h-3 w-3" />}
+   624→                  </span>
+   625→                </button>
+   626→              )}
+   627→            </div>
+   628→          </div>
+   629→
+   630→          <div className="card-soft p-5 sm:p-6">
+   631→            <Label htmlFor="ck-coupon" className="flex items-center gap-1.5">
+   632→              <Tag className="h-3.5 w-3.5 text-primary" /> Have a coupon?
+   633→            </Label>
+   634→            <div className="mt-2 flex gap-2">
+   635→              <Input
+   636→                id="ck-coupon"
+   637→                value={couponInput}
+   638→                onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+   639→                placeholder="e.g. SAVE200"
+   640→                maxLength={20}
+   641→                className="h-12 flex-1 rounded-xl font-mono uppercase tracking-wide"
+   642→              />
+   643→              <Button type="button" variant="outline" onClick={applyCoupon} className="min-h-12 rounded-xl px-5">
+   644→                Apply
+   645→              </Button>
+   646→            </div>
+   647→            {coupon ? (
+   648→              <p className="mt-2 flex items-center gap-1.5 text-xs font-medium text-success">
+   649→                <BadgePercent className="h-3.5 w-3.5" /> {coupon} will be applied to this booking.
+   650→                <button onClick={() => setCoupon("")} className="ml-1 text-muted-foreground underline hover:text-foreground">Remove</button>
+   651→              </p>
+   652→            ) : (
+   653→              <p className="mt-2 text-xs text-muted-foreground">Coupon is finalised at confirmation — eligibility is validated before payment.</p>
+   654→            )}
+   655→          </div>
+   656→
+   657→          <StepActions onBack={() => setStep(2)} onNext={() => (payRoute ? setStep(4) : toast.error("Choose a payment method first."))} nextLabel="Review & confirm" />
+   658→        </div>
+   659→      )}
+   660→
+   661→      {/* ── Step 4: Confirm ──────────────────────────────────────────────────── */}
+   662→      {step === 4 && (
+   663→        <div className="space-y-4">
+   664→          <div className="card-soft p-5 sm:p-6">
+   665→            <h2 className="navy-heading text-lg">Order summary</h2>
+   666→            <div className="mt-3 rounded-xl bg-secondary/70 p-3.5">
+   667→              <p className="text-sm font-semibold leading-snug text-foreground">{offer.title}</p>
+   668→              <p className="mt-0.5 text-xs text-muted-foreground">
+   669→                {agency.name} · {payRoute === "ONLINE" ? "Pay through MediSave" : "Pay at agency"}
+   670→              </p>
+   671→            </div>
+   672→
+   673→            {payRoute === "ONLINE" ? (
+   674→              <dl className="mt-4 space-y-2.5 text-sm">
+   675→                <div className="flex justify-between">
+   676→                  <dt className="text-muted-foreground">Original price</dt>
+   677→                  <dd className="font-medium">{formatINR(offer.originalPrice)}</dd>
+   678→                </div>
+   679→                <div className="flex justify-between">
+   680→                  <dt className="text-muted-foreground">Discount</dt>
+   681→                  <dd className="font-semibold text-success">−{formatINR(effectiveDiscount)}</dd>
+   682→                </div>
+   683→                <div className="flex justify-between">
+   684→                  <dt className="text-muted-foreground">Final amount</dt>
+   685→                  <dd className="font-semibold">{formatINR(offer.discountedPrice)}</dd>
+   686→                </div>
+   687→                {feePreview.platformFee > 0 && (
+   688→                  <div className="flex justify-between">
+   689→                    <dt className="text-muted-foreground">Platform fee</dt>
+   690→                    <dd className="font-medium">{formatINR(feePreview.platformFee)}</dd>
+   691→                  </div>
+   692→                )}
+   693→                {feePreview.tax > 0 && (
+   694→                  <div className="flex justify-between">
+   695→                    <dt className="text-muted-foreground">{taxLabel} on platform fee</dt>
+   696→                    <dd className="font-medium">{formatINR(feePreview.tax)}</dd>
+   697→                  </div>
+   698→                )}
+   699→                <Separator className="my-1" />
+   700→                <div className="flex items-baseline justify-between">
+   701→                  <dt className="font-bold text-foreground">Total payable</dt>
+   702→                  <dd className="text-xl font-bold text-primary">{formatINR(offer.discountedPrice + feePreview.platformFee + feePreview.tax)}</dd>
+   703→                </div>
+   704→                {coupon && (
+   705→                  <p className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-xs text-accent-foreground">
+   706→                    <TicketPercent className="h-3.5 w-3.5 shrink-0" /> Coupon {coupon} — validated and applied at confirmation, before you pay.
+   707→                  </p>
+   708→                )}
+   709→                <p className="pt-1 text-xs leading-relaxed text-muted-foreground">
+   710→                  Payment secured via MediSave. {taxLabel}, fees and gateway settings are configurable by the operator — the exact total is shown on the secure payment step before you pay.
+   711→                </p>
+   712→              </dl>
+   713→            ) : (
+   714→              <div className="mt-4 space-y-3 text-sm">
+   715→                <div className="flex items-baseline justify-between rounded-xl bg-secondary/70 px-4 py-3">
+   716→                  <span className="font-semibold text-foreground">Payable at agency</span>
+   717→                  <span className="text-xl font-bold text-primary">{formatINR(offer.discountedPrice)}</span>
+   718→                </div>
+   719→                <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+   720→                  <Wallet className="h-3.5 w-3.5" /> No online payment required
+   721→                </p>
+   722→                <p className="rounded-xl bg-blue-50 px-3.5 py-3 text-xs leading-relaxed text-blue-800" role="note">
+   723→                  {payAtAgencyNote(offer.discountedPrice, agency.name)}
+   724→                </p>
+   725→              </div>
+   726→            )}
+   727→          </div>
+   728→
+   729→          <div className="card-soft p-5 sm:p-6">
+   730→            <h2 className="navy-heading text-lg">Your details</h2>
+   731→            <dl className="mt-3 space-y-1.5 text-sm">
+   732→              <div className="flex justify-between gap-4">
+   733→                <dt className="text-muted-foreground">Name</dt>
+   734→                <dd className="text-right font-medium">{name}</dd>
+   735→              </div>
+   736→              <div className="flex justify-between gap-4">
+   737→                <dt className="text-muted-foreground">Mobile</dt>
+   738→                <dd className="text-right font-medium">+91 {normalisePhone(phone)}</dd>
+   739→              </div>
+   740→              <div className="flex justify-between gap-4">
+   741→                <dt className="text-muted-foreground">Email</dt>
+   742→                <dd className="text-right font-medium">{email}</dd>
+   743→              </div>
+   744→            </dl>
+   745→            <button onClick={() => setStep(2)} className="mt-2 min-h-11 text-sm font-semibold text-primary hover:underline">
+   746→              Edit details
+   747→            </button>
+   748→          </div>
+   749→
+   750→          <div className={cn("card-soft p-5 sm:p-6", !agree && "border-amber-200")}>
+   751→            <label className="flex min-h-11 cursor-pointer items-start gap-3 text-sm leading-snug text-foreground">
+   752→              <Checkbox
+   753→                checked={agree}
+   754→                onCheckedChange={(v) => setAgree(v === true)}
+   755→                className="mt-0.5"
+   756→                aria-label="Agree to Terms of Use, Refund & Cancellation Policy and Medical Disclaimer"
+   757→              />
+   758→              <span>
+   759→                I agree to the{" "}
+   760→                <button type="button" onClick={() => navigate("/legal/terms")} className="font-semibold text-primary underline underline-offset-2">Terms of Use</button>,{" "}
+   761→                <button type="button" onClick={() => navigate("/legal/refund")} className="font-semibold text-primary underline underline-offset-2">Refund &amp; Cancellation Policy</button>{" "}
+   762→                and{" "}
+   763→                <button type="button" onClick={() => navigate("/legal/disclaimer")} className="font-semibold text-primary underline underline-offset-2">Medical Disclaimer</button>
+   764→              </span>
+   765→            </label>
+   766→            {!agree && (
+   767→              <p className="mt-1.5 flex items-center gap-1.5 text-xs text-amber-700">
+   768→                <CircleAlert className="h-3.5 w-3.5" /> Please accept the policies to confirm your booking.
+   769→              </p>
+   770→            )}
+   771→          </div>
+   772→
+   773→          <StepActions
+   774→            onBack={() => setStep(3)}
+   775→            onNext={() => (agree ? confirmBooking() : toast.error("Please accept the policies to continue."))}
+   776→            nextLabel={payRoute === "ONLINE" ? `Confirm & pay ${formatINR(offer.discountedPrice)}` : "Confirm reservation"}
+   777→            busy={creating}
+   778→          />
+   779→        </div>
+   780→      )}
+   781→
+   782→      <p className="mt-8 text-center text-xs leading-relaxed text-muted-foreground">
+   783→        MediSave does not provide medical advice or emergency services.
+   784→      </p>
+   785→
+   786→      {/* ── Sandbox gateway payment sheet ────────────────────────────────────── */}
+   787→      <Dialog open={!!paySheet?.open} onOpenChange={(v) => !paying && setPaySheet((s) => (s ? { ...s, open: v } : s))}>
+   788→        <DialogContent className="max-w-sm rounded-2xl p-0 sm:max-w-md">
+   789→          {paySheet && (
+   790→            <>
+   791→              <DialogHeader className="rounded-t-2xl bg-foreground px-5 py-4 text-white sm:px-6">
+   792→                <DialogTitle className="flex items-center gap-2 text-base">
+   793→                  <Lock className="h-4 w-4" /> MediSave Secure Checkout
+   794→                </DialogTitle>
+   795→                <DialogDescription className="text-white/70">
+   796→                  Sandbox gateway ({paySheet.gateway}) — no real money moves.
+   797→                </DialogDescription>
+   798→              </DialogHeader>
+   799→              <div className="px-5 py-5 sm:px-6">
+   800→                <div className="flex items-end justify-between rounded-xl bg-secondary px-4 py-3.5">
+   801→                  <div>
+   802→                    <p className="text-xs text-muted-foreground">Amount</p>
+   803→                    <p className="text-2xl font-bold text-foreground">{formatINR(paySheet.amount)}</p>
+   804→                  </div>
+   805→                  <div className="text-right">
+   806→                    <p className="text-xs text-muted-foreground">Order ID</p>
+   807→                    <p className="font-mono text-xs font-semibold text-foreground">{paySheet.orderId}</p>
+   808→                  </div>
+   809→                </div>
+   810→
+   811→                <p className="mb-2 mt-5 text-sm font-semibold text-foreground">Choose a payment method</p>
+   812→                <RadioGroup value={method} onValueChange={(v) => setMethod(v as PayMethod)} className="gap-2">
+   813→                  {(
+   814→                    [
+   815→                      { key: "UPI", label: "UPI", sub: "GPay · PhonePe · Paytm", icon: Smartphone },
+   816→                      { key: "CARD", label: "Card", sub: "Credit or debit card", icon: CreditCard },
+   817→                      { key: "NETBANKING", label: "Netbanking", sub: "All major banks", icon: Landmark },
+   818→                    ] as const
+   819→                  ).map((m) => (
+   820→                    <Label
+   821→                      key={m.key}
+   822→                      htmlFor={`pm-${m.key}`}
+   823→                      className={cn(
+   824→                        "flex min-h-14 cursor-pointer items-center gap-3 rounded-xl border-2 px-3.5 py-2.5 transition",
+   825→                        method === m.key ? "border-primary bg-accent/50" : "border-border bg-white hover:border-primary/40"
+   826→                      )}
+   827→                    >
+   828→                      <RadioGroupItem id={`pm-${m.key}`} value={m.key} className="sr-only" />
+   829→                      <m.icon className={cn("h-5 w-5", method === m.key ? "text-primary" : "text-muted-foreground")} />
+   830→                      <span className="flex-1">
+   831→                        <span className="block text-sm font-semibold text-foreground">{m.label}</span>
+   832→                        <span className="block text-xs text-muted-foreground">{m.sub}</span>
+   833→                      </span>
+   834→                      {method === m.key && <Check className="h-4 w-4 text-primary" />}
+   835→                    </Label>
+   836→                  ))}
+   837→                </RadioGroup>
+   838→
+   839→                <Button onClick={payNow} disabled={paying} className="mt-5 h-12 w-full rounded-xl text-base font-semibold">
+   840→                  {paying ? (
+   841→                    <>
+   842→                      <Loader2 className="h-4.5 w-4.5 animate-spin" aria-hidden /> Processing payment…
+   843→                    </>
+   844→                  ) : (
+   845→                    <>
+   846→                      <Lock className="h-4 w-4" /> Pay {formatINR(paySheet.amount)} securely
+   847→                    </>
+   848→                  )}
+   849→                </Button>
+   850→                <button
+   851→                  onClick={() => {
+   852→                    setPaySheet(null);
+   853→                    toast.info("Payment pending — you can complete it from your booking page.");
+   854→                    navigate(`/booking/${paySheet.reference}`);
+   855→                  }}
+   856→                  disabled={paying}
+   857→                  className="mt-3 min-h-11 w-full text-center text-sm font-medium text-muted-foreground transition hover:text-foreground"
+   858→                >
+   859→                  Cancel and pay later
+   860→                </button>
+   861→              </div>
+   862→            </>
+   863→          )}
+   864→        </DialogContent>
+   865→      </Dialog>
+   866→    </div>
+   867→  );
+   868→}
+   869→
+   870→function StepActions({
+   871→  onBack, onNext, nextLabel, busy, hint,
+   872→}: {
+   873→  onBack?: () => void;
+   874→  onNext: () => void;
+   875→  nextLabel: string;
+   876→  busy?: boolean;
+   877→  hint?: string;
+   878→}) {
+   879→  return (
+   880→    <div className="sticky bottom-[68px] z-10">
+   881→      <div className="card-soft flex items-center gap-3 p-3 sm:static sm:rounded-2xl sm:border-border/70 sm:p-0 sm:shadow-none">
+   882→        {onBack && (
+   883→          <Button variant="outline" onClick={onBack} disabled={busy} className="min-h-12 flex-1 rounded-xl sm:flex-none sm:px-6">
+   884→            <ChevronLeft className="h-4 w-4" /> Back
+   885→          </Button>
+   886→        )}
+   887→        <Button onClick={onNext} disabled={busy} className="min-h-12 flex-[2] rounded-xl text-base font-semibold sm:flex-1">
+   888→          {busy ? <Loader2 className="h-4.5 w-4.5 animate-spin" aria-hidden /> : null}
+   889→          {nextLabel}
+   890→          <ChevronRight className="h-4 w-4" />
+   891→        </Button>
+   892→      </div>
+   893→      {hint && <p className="mt-2 text-center text-xs text-muted-foreground">{hint}</p>}
+   894→    </div>
+   895→  );
+   896→}
+   897→

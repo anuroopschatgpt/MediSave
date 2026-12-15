@@ -1,0 +1,566 @@
+     1→"use client";
+     2→
+     3→import * as React from "react";
+     4→import { Search, MapPin, Sparkles, ArrowRight, Info, BadgeCheck, Star, LayoutGrid, Bell, ChevronRight, CircleUserRound } from "lucide-react";
+     5→import { useApp } from "@/lib/client/store";
+     6→import { navigate } from "@/lib/client/router";
+     7→import { api } from "@/lib/client/api";
+     8→import { BRAND } from "@/config/brand";
+     9→import { cn } from "@/lib/utils";
+    10→import { toast } from "sonner";
+    11→import {
+    12→  CategoryIcon, TrustItem, EmptyState, ErrorState, CardSkeleton,
+    13→} from "@/components/shared/bits";
+    14→import { OfferCard, AgencyCard, useSaved, type OfferCardData, type AgencyCardData } from "@/components/shared/cards";
+    15→import { BrandLogo } from "@/components/brand";
+    16→import { portraitFor } from "@/lib/imagery";
+    17→import { Button } from "@/components/ui/button";
+    18→import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+    19→import { Skeleton } from "@/components/ui/skeleton";
+    20→import {
+    21→  Accordion, AccordionContent, AccordionItem, AccordionTrigger,
+    22→} from "@/components/ui/accordion";
+    23→import { JsonLd, useDocTitle } from "./helpers";
+    24→
+    25→// ─── HomePage — storyboard S7 app home ───────────────────────────────────────
+    26→
+    27→interface SearchResponse {
+    28→  agencies: AgencyCardData[];
+    29→  offers: OfferCardData[];
+    30→  counts: { agencies: number; offers: number };
+    31→}
+    32→
+    33→interface HeroContent {
+    34→  badge: string;
+    35→  headline: string;
+    36→  sub: string;
+    37→  searchPlaceholder: string;
+    38→  cta: string;
+    39→}
+    40→
+    41→interface NotificationItem {
+    42→  id: string;
+    43→  title: string;
+    44→  body: string;
+    45→  link: string | null;
+    46→  readAt: string | null;
+    47→}
+    48→
+    49→/** Time-based greeting (client-only — rendered only after the session loads). */
+    50→function greetingFor(d = new Date()): string {
+    51→  const h = d.getHours();
+    52→  if (h < 12) return "Good Morning";
+    53→  if (h < 17) return "Good Afternoon";
+    54→  return "Good Evening";
+    55→}
+    56→
+    57→/** Working notifications bell — opens the in-app inbox popover (storyboard S7). */
+    58→function NotificationsBell() {
+    59→  const { unread, refreshSession } = useApp();
+    60→  const [items, setItems] = React.useState<NotificationItem[]>([]);
+    61→
+    62→  const load = React.useCallback(async () => {
+    63→    try {
+    64→      const data = await api.get<{ notifications: NotificationItem[] }>("/api/notifications");
+    65→      setItems(data.notifications);
+    66→    } catch {
+    67→      /* ignore */
+    68→    }
+    69→  }, []);
+    70→
+    71→  React.useEffect(() => {
+    72→    load();
+    73→  }, [load, unread]);
+    74→
+    75→  return (
+    76→    <Popover>
+    77→      <PopoverTrigger asChild>
+    78→        <button
+    79→          aria-label={`Notifications — ${unread} unread`}
+    80→          className="relative grid h-10 w-10 place-items-center rounded-full transition hover:bg-secondary active:scale-95"
+    81→        >
+    82→          <Bell className="h-5 w-5 text-ink" aria-hidden />
+    83→          {unread > 0 && (
+    84→            <span className="absolute right-1 top-1 grid h-4 min-w-4 place-items-center rounded-full bg-red-500 px-0.5 text-[10px] font-bold text-white ring-2 ring-white" aria-hidden>
+    85→              {unread > 9 ? "9+" : unread}
+    86→            </span>
+    87→          )}
+    88→        </button>
+    89→      </PopoverTrigger>
+    90→      <PopoverContent align="end" className="w-80 p-0">
+    91→        <div className="flex items-center justify-between border-b px-4 py-3">
+    92→          <p className="text-sm font-semibold">Notifications</p>
+    93→          <button
+    94→            className="inline-flex min-h-11 items-center px-2 text-xs font-semibold text-primary hover:underline"
+    95→            onClick={async () => {
+    96→              await api.post("/api/notifications", { all: true });
+    97→              await refreshSession();
+    98→              load();
+    99→            }}
+   100→          >
+   101→            Mark all read
+   102→          </button>
+   103→        </div>
+   104→        <div className="max-h-80 overflow-y-auto scrollbar-thin">
+   105→          {items.length === 0 && <p className="px-4 py-8 text-center text-sm text-muted-foreground">You're all caught up.</p>}
+   106→          {items.map((n) => (
+   107→            <button
+   108→              key={n.id}
+   109→              onClick={async () => {
+   110→                if (!n.readAt) await api.post("/api/notifications", { ids: [n.id] }).catch(() => null);
+   111→                if (n.link) navigate(n.link.replace(/^#/, ""));
+   112→                else load();
+   113→              }}
+   114→              className={cn("block w-full border-b px-4 py-3 text-left transition hover:bg-secondary/60", !n.readAt && "bg-accent/40")}
+   115→            >
+   116→              <p className="text-sm font-medium text-foreground">{n.title}</p>
+   117→              <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{n.body}</p>
+   118→            </button>
+   119→          ))}
+   120→        </div>
+   121→      </PopoverContent>
+   122→    </Popover>
+   123→  );
+   124→}
+   125→
+   126→export default function HomePage() {
+   127→  const { ready, boot, user, refreshBoot } = useApp();
+   128→  const { savedIds, toggle } = useSaved();
+   129→
+   130→  const [trending, setTrending] = React.useState<SearchResponse | null>(null);
+   131→  const [trendingLoading, setTrendingLoading] = React.useState(true);
+   132→  const [trendingError, setTrendingError] = React.useState(false);
+   133→  const [retryKey, setRetryKey] = React.useState(0);
+   134→
+   135→  useDocTitle(`${BRAND.name} — ${BRAND.tagline}`);
+   136→
+   137→  const loadTrending = React.useCallback(async () => {
+   138→    setTrendingLoading(true);
+   139→    setTrendingError(false);
+   140→    try {
+   141→      const params = new URLSearchParams({ limit: "8", sort: "mix" });
+   142→      const data = await api.get<SearchResponse>(`/api/public/search?${params.toString()}`);
+   143→      setTrending(data);
+   144→    } catch {
+   145→      setTrendingError(true);
+   146→    } finally {
+   147→      setTrendingLoading(false);
+   148→    }
+   149→  }, []);
+   150→
+   151→  React.useEffect(() => {
+   152→    loadTrending();
+   153→  }, [loadTrending, retryKey]);
+   154→
+   155→  const content = boot?.content ?? {};
+   156→  const hero = (content.hero ?? {}) as Partial<HeroContent>;
+   157→  const steps = Array.isArray((content.how_it_works as { steps?: unknown[] } | undefined)?.steps)
+   158→    ? (content.how_it_works as { steps: Array<{ n: number; title: string; body: string }> }).steps
+   159→    : [];
+   160→  const trustItems = Array.isArray((content.trust_strip as { items?: unknown[] } | undefined)?.items)
+   161→    ? (content.trust_strip as { items: Array<{ icon: string; title: string; body: string }> }).items
+   162→    : [];
+   163→  const partnerBanner = (content.partner_banner ?? {}) as { headline?: string; sub?: string; cta?: string };
+   164→  const categories = boot?.categories ?? [];
+   165→
+   166→  const retryBoot = () => {
+   167→    refreshBoot().catch(() => toast.error("Could not load content. Check your connection."));
+   168→  };
+   169→
+   170→  // ── Boot not ready → full-page skeleton ────────────────────────────────────
+   171→  if (!ready || !boot) {
+   172→    if (ready && !boot) {
+   173→      return (
+   174→        <div className="mx-auto w-full max-w-[480px] px-4 py-20">
+   175→          <ErrorState
+   176→            title="We couldn't load MediSave"
+   177→            body="This may be a temporary network issue. Please try again."
+   178→            onRetry={retryBoot}
+   179→          />
+   180→        </div>
+   181→      );
+   182→    }
+   183→    return (
+   184→      <div className="mx-auto w-full max-w-[480px] space-y-6 px-4 py-10">
+   185→        <Skeleton className="h-12 w-full max-w-xl" />
+   186→        <Skeleton className="h-12 w-full rounded-full" />
+   187→        <div className="grid grid-cols-4 gap-2.5 pt-4">
+   188→          {Array.from({ length: 8 }).map((_, i) => <CardSkeleton key={i} />)}
+   189→        </div>
+   190→        <CardSkeleton />
+   191→      </div>
+   192→    );
+   193→  }
+   194→
+   195→  const faqLd: Record<string, unknown> | null =
+   196→    boot.faqs.length > 0
+   197→      ? {
+   198→          "@context": "https://schema.org",
+   199→          "@type": "FAQPage",
+   200→          mainEntity: boot.faqs.map((f) => ({
+   201→            "@type": "Question",
+   202→            name: f.question,
+   203→            acceptedAnswer: { "@type": "Answer", text: f.answer },
+   204→          })),
+   205→        }
+   206→      : null;
+   207→
+   208→  const gridCategories = categories.slice(0, 8);
+   209→
+   210→  return (
+   211→    <div className="mx-auto w-full max-w-[480px] bg-white pb-6">
+   212→      <JsonLd data={faqLd} />
+   213→
+   214→      {/* ── App header: logo row + account/bell row (storyboard S7) ─────────── */}
+   215→      <header className="px-4 pb-1 pt-[max(0.75rem,env(safe-area-inset-top))]">
+   216→        <div className="flex items-center justify-between">
+   217→          <button onClick={() => navigate("/")} aria-label="Go to home" className="pressable-sm rounded-xl">
+   218→            <BrandLogo size="sm" />
+   219→          </button>
+   220→          <div className="flex items-center gap-1">
+   221→            {user && <NotificationsBell />}
+   222→            {/* Profile icon → opens the profile menu (icon matches its action) */}
+   223→            <button
+   224→              onClick={() => navigate(user ? "/account/menu" : "/signin")}
+   225→              aria-label={user ? "Open profile menu" : "Account"}
+   226→              className="grid h-10 w-10 place-items-center rounded-full transition hover:bg-secondary active:scale-95"
+   227→            >
+   228→              {user ? (
+   229→                <span className="grid h-8 w-8 place-items-center rounded-full bg-primary text-[0.8125rem] font-bold text-primary-foreground">
+   230→                  {user.name.trim().charAt(0).toUpperCase()}
+   231→                </span>
+   232→              ) : (
+   233→                <CircleUserRound className="h-5.5 w-5.5 text-ink" aria-hidden />
+   234→              )}
+   235→            </button>
+   236→          </div>
+   237→        </div>
+   238→
+   239→        {/* Signed-in greeting — time-aware, warm and personal (with photo) */}
+   240→        {user && (
+   241→          <section aria-label="Personal greeting" className="mt-3">
+   242→            <div className="forest-gradient relative flex items-stretch gap-3 overflow-hidden rounded-3xl pl-5 pr-3 py-4 text-white">
+   243→              <div aria-hidden className="pointer-events-none absolute -left-8 -top-10 h-28 w-28 rounded-full bg-white/10" />
+   244→              <div className="relative z-10 flex min-w-0 flex-1 flex-col justify-center">
+   245→                <p className="text-[0.9375rem] font-semibold leading-snug">
+   246→                  {greetingFor()}, {user.name.trim().split(/\s+/)[0]}
+   247→                </p>
+   248→                <p className="mt-0.5 text-xs leading-relaxed text-white/85">
+   249→                  Save up to 20% on healthcare in {BRAND.serviceCity} today.
+   250→                </p>
+   251→                <button
+   252→                  onClick={() => navigate("/search?view=offers")}
+   253→                  className="pressable mt-2.5 inline-flex w-fit items-center gap-1 rounded-full bg-white/15 px-3 py-1.5 text-xs font-semibold backdrop-blur transition hover:bg-white/25"
+   254→                >
+   255→                  Explore offers <ArrowRight className="h-3.5 w-3.5" aria-hidden />
+   256→                </button>
+   257→              </div>
+   258→              <img
+   259→                src="/images/home-greeting.png"
+   260→                alt=""
+   261→                aria-hidden
+   262→                className="relative z-10 h-24 w-24 shrink-0 self-center rounded-2xl object-cover shadow-lg sm:h-28 sm:w-28"
+   263→                loading="lazy"
+   264→              />
+   265→            </div>
+   266→          </section>
+   267→        )}
+   268→
+   269→        {/* Signed-out: pinned service city (MediSave operates in Bangalore) */}
+   270→        {!user && (
+   271→          <div className="mt-2.5 flex items-center gap-1.5">
+   272→            <MapPin className="h-4 w-4 text-primary" aria-hidden />
+   273→            <span className="text-[0.9375rem] font-bold text-foreground">{BRAND.serviceCity}</span>
+   274→          </div>
+   275→        )}
+   276→      </header>
+   277→
+   278→      {/* ── Search pill → /search ─────────────────────────────────────────────── */}
+   279→      <section aria-label="Search healthcare discounts" className="px-4 pt-2">
+   280→        <button
+   281→          onClick={() => navigate("/search")}
+   282→          className="pressable flex h-12 w-full items-center gap-3 rounded-2xl bg-secondary px-4 text-left transition hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+   283→          role="search"
+   284→          aria-label="Search doctors, tests, hospitals"
+   285→        >
+   286→          <Search className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden />
+   287→          <span className="text-sm text-muted-foreground">
+   288→            {hero.searchPlaceholder?.slice(0, 42) ?? "Search doctors, tests, hospitals…"}
+   289→          </span>
+   290→        </button>
+   291→      </section>
+   292→
+   293→      {/* ── Join MediSave — always-visible membership CTA (signed-out) ──────── */}
+   294→      {!user && (
+   295→        <section aria-label="Join MediSave" className="px-4 pt-5">
+   296→          <div className="overflow-hidden rounded-3xl border border-border bg-white shadow-[0_8px_24px_-12px_rgba(0,0,0,0.12)]">
+   297→            <img
+   298→              src="/images/join-hero.png"
+   299→              alt="A smiling Indian couple using the MediSave app at home"
+   300→              className="h-40 w-full object-cover sm:h-48"
+   301→              loading="lazy"
+   302→            />
+   303→            <div className="px-5 pb-6 pt-4 text-center">
+   304→              <h2 className="text-[1.55rem] font-bold leading-tight tracking-tight text-foreground">
+   305→                Healthcare that pays you back.
+   306→              </h2>
+   307→              <p className="mx-auto mt-1.5 max-w-[34ch] text-[0.8125rem] leading-relaxed text-muted-foreground">
+   308→                Save up to 20% at {BRAND.serviceCity}'s trusted clinics, labs &amp; pharmacies — discount applied straight on your bill.
+   309→              </p>
+   310→              <Button
+   311→                onClick={() => navigate("/signup?role=customer")}
+   312→                className="pressable mt-4 min-h-12 rounded-full bg-primary px-8 text-base font-semibold shadow-[0_10px_24px_-10px_rgba(0,113,227,0.55)] hover:bg-[#005bb8]"
+   313→              >
+   314→                Join MediSave
+   315→              </Button>
+   316→              <p className="mt-2 text-xs text-muted-foreground">Free to join · No membership fee · Pay at counter or online</p>
+   317→            </div>
+   318→          </div>
+   319→        </section>
+   320→      )}
+   321→
+   322→      {/* ── Category grid — 4 cols of mint tiles + More ──────────────────────── */}
+   323→      <section aria-label="Browse by category" className="px-4 pt-5">
+   324→        <div className="grid grid-cols-4 gap-2.5">
+   325→          {gridCategories.map((c) => (
+   326→            <button
+   327→              key={c.id}
+   328→              onClick={() => navigate(`/search?category=${c.slug}`)}
+   329→              aria-label={`Browse ${c.name}`}
+   330→              className="pressable flex flex-col items-center gap-1.5 rounded-2xl py-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+   331→            >
+   332→              <span className="grid h-16 w-full place-items-center rounded-2xl bg-accent transition-colors hover:bg-primary/15">
+   333→                <CategoryIcon icon={c.icon} className="h-6 w-6 text-primary" />
+   334→              </span>
+   335→              <span className="text-center text-[0.6875rem] font-semibold leading-tight text-foreground">{c.name}</span>
+   336→            </button>
+   337→          ))}
+   338→          <button
+   339→            onClick={() => navigate("/search")}
+   340→            aria-label="Browse all categories"
+   341→            className="pressable flex flex-col items-center gap-1.5 rounded-2xl py-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+   342→          >
+   343→            <span className="grid h-16 w-full place-items-center rounded-2xl bg-accent transition-colors hover:bg-primary/15">
+   344→              <LayoutGrid className="h-6 w-6 text-primary" />
+   345→            </span>
+   346→            <span className="text-center text-[0.6875rem] font-semibold leading-tight text-foreground">More</span>
+   347→          </button>
+   348→        </div>
+   349→      </section>
+   350→
+   351→      {/* ── Promo banner — forest scrim over promo-checkup photo ─────────────── */}
+   352→      <section aria-label="Featured health checkup offer" className="px-4 pt-5">
+   353→        <button
+   354→          onClick={() => navigate("/search?category=diagnostics")}
+   355→          className="group relative block h-[150px] w-full overflow-hidden rounded-3xl text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+   356→        >
+   357→          <img
+   358→            src="/images/promo-checkup.png"
+   359→            alt="Woman holding a health report with medical elements around her"
+   360→            className="absolute inset-0 h-full w-full object-cover"
+   361→            loading="lazy"
+   362→          />
+   363→          <div aria-hidden className="absolute inset-0 bg-gradient-to-r from-black/85 via-[#1d1d1f]/55 to-transparent" />
+   364→          <div className="relative flex h-full flex-col justify-center gap-1 p-5">
+   365→            <span className="inline-flex w-fit items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-[0.625rem] font-semibold text-white backdrop-blur">
+   366→              <Sparkles className="h-3 w-3" aria-hidden /> Limited time
+   367→            </span>
+   368→            <p className="text-base font-bold leading-tight text-white">Full Body Health Checkup</p>
+   369→            <p className="text-[1.35rem] font-extrabold leading-tight text-white">Up to 20% Off</p>
+   370→            <p className="text-[0.6875rem] text-white/80">Discount applicable on the bill amount</p>
+   371→            <span aria-hidden className="absolute bottom-4 right-4 grid h-9 w-9 place-items-center rounded-full bg-white text-primary shadow-lg transition group-hover:scale-105">
+   372→              <ArrowRight className="h-4 w-4" />
+   373→            </span>
+   374→          </div>
+   375→        </button>
+   376→      </section>
+   377→
+   378→      {/* ── Deals near you — horizontal snap carousel ────────────────────────── */}
+   379→      <section aria-label="Deals near you" className="pt-6">
+   380→        <div className="flex items-end justify-between px-4">
+   381→          <h2 className="text-lg font-bold tracking-tight text-ink">Deals near you</h2>
+   382→          <button
+   383→            onClick={() => navigate("/search?view=offers")}
+   384→            className="inline-flex items-center gap-0.5 text-[0.8125rem] font-semibold text-primary"
+   385→          >
+   386→            View all <ChevronRight className="h-4 w-4" aria-hidden />
+   387→          </button>
+   388→        </div>
+   389→        {trendingLoading ? (
+   390→          <div className="mt-3 flex gap-3 overflow-hidden px-4">
+   391→            {Array.from({ length: 2 }).map((_, i) => (
+   392→              <CardSkeleton key={i} className="min-w-[300px]" />
+   393→            ))}
+   394→          </div>
+   395→        ) : trendingError ? (
+   396→          <div className="px-4">
+   397→            <ErrorState
+   398→              title="Couldn't load offers"
+   399→              body="Please check your connection and try again."
+   400→              onRetry={() => setRetryKey((k) => k + 1)}
+   401→            />
+   402→          </div>
+   403→        ) : !trending || trending.offers.length === 0 ? (
+   404→          <div className="px-4 pt-2">
+   405→            <EmptyState
+   406→              icon={Search}
+   407→              title="No live offers right now"
+   408→              body="Agencies in this area haven't posted offers yet."
+   409→              action={
+   410→                <Button variant="outline" className="rounded-full" onClick={() => navigate("/search")}>
+   411→                  Browse all partners
+   412→                </Button>
+   413→              }
+   414→            />
+   415→          </div>
+   416→        ) : (
+   417→          <div className="no-scrollbar mt-3 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-2" role="list">
+   418→            {trending.offers.map((offer) => (
+   419→              <div key={offer.id} role="listitem" className="w-[calc(100vw-32px)] max-w-[420px] shrink-0 snap-start">
+   420→                <OfferCard offer={offer} onSaveToggle={toggle} saved={savedIds.has(offer.id)} />
+   421→              </div>
+   422→            ))}
+   423→          </div>
+   424→        )}
+   425→      </section>
+   426→
+   427→      {/* ── Verified partners (compact 1-col provider cards) ─────────────────── */}
+   428→      <section aria-label="Verified healthcare partners" className="px-4 pt-4">
+   429→        <div className="flex items-end justify-between">
+   430→          <h2 className="text-lg font-bold tracking-tight text-ink">Verified partners</h2>
+   431→          <button
+   432→            onClick={() => navigate("/search?tab=agencies")}
+   433→            className="inline-flex items-center gap-0.5 text-[0.8125rem] font-semibold text-primary"
+   434→          >
+   435→            See all <ChevronRight className="h-4 w-4" aria-hidden />
+   436→          </button>
+   437→        </div>
+   438→        {trendingLoading ? (
+   439→          <div className="mt-3 space-y-3">
+   440→            <CardSkeleton /><CardSkeleton />
+   441→          </div>
+   442→        ) : trendingError ? (
+   443→          <div className="pt-2"><ErrorState onRetry={() => setRetryKey((k) => k + 1)} /></div>
+   444→        ) : (
+   445→          <div className="mt-3 space-y-3">
+   446→            {(trending?.agencies ?? []).slice(0, 4).map((agency) => (
+   447→              <AgencyCard key={agency.id} agency={agency} onSaveToggle={toggle} saved={savedIds.has(agency.id)} />
+   448→            ))}
+   449→          </div>
+   450→        )}
+   451→      </section>
+   452→
+   453→      {/* ── How MediSave works (compact) ─────────────────────────────────────── */}
+   454→      {steps.length > 0 && (
+   455→        <section aria-label="How MediSave works" className="mt-8 bg-secondary/70 px-4 py-7">
+   456→          <h2 className="text-lg font-bold tracking-tight text-ink">How MediSave works</h2>
+   457→          <div className="mt-4 space-y-3">
+   458→            {steps.map((step) => (
+   459→              <div key={step.n} className="card-soft flex items-start gap-3.5 p-4">
+   460→                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-primary text-base font-bold text-primary-foreground">
+   461→                  {step.n}
+   462→                </span>
+   463→                <div>
+   464→                  <h3 className="text-[0.9375rem] font-semibold text-foreground">{step.title}</h3>
+   465→                  <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{step.body}</p>
+   466→                </div>
+   467→              </div>
+   468→            ))}
+   469→          </div>
+   470→        </section>
+   471→      )}
+   472→
+   473→      {/* ── Trust strip (compact) ─────────────────────────────────────────────── */}
+   474→      {trustItems.length > 0 && (
+   475→        <section aria-label="Why trust MediSave" className="px-4 pt-7">
+   476→          <h2 className="text-lg font-bold tracking-tight text-ink">Built on transparency</h2>
+   477→          <div className="mt-4 space-y-3">
+   478→            {trustItems.map((item, i) => (
+   479→              <TrustItem key={i} icon={item.icon} title={item.title} body={item.body} />
+   480→            ))}
+   481→          </div>
+   482→        </section>
+   483→      )}
+   484→
+   485→      {/* ── Testimonials (compact) ───────────────────────────────────────────── */}
+   486→      {boot.testimonials.length > 0 && (
+   487→        <section aria-label="Customer stories" className="mt-8 bg-secondary/70 px-4 py-7">
+   488→          <h2 className="text-lg font-bold tracking-tight text-ink">What people say</h2>
+   489→          <div className="no-scrollbar mt-4 flex snap-x gap-3 overflow-x-auto pb-1">
+   490→            {boot.testimonials.map((t) => (
+   491→              <figure key={t.id} className="card-soft flex w-[280px] shrink-0 snap-start flex-col gap-2.5 p-4">
+   492→                <div className="flex items-center gap-1" aria-label={`Rated ${t.rating} out of 5`}>
+   493→                  {Array.from({ length: 5 }).map((_, i) => (
+   494→                    <Star key={i} className={cn("h-3.5 w-3.5", i < t.rating ? "fill-current text-rating" : "text-muted-foreground/30")} aria-hidden />
+   495→                  ))}
+   496→                </div>
+   497→                <blockquote className="flex-1 text-[0.8125rem] leading-relaxed text-foreground">“{t.quote}”</blockquote>
+   498→                <figcaption className="flex items-center gap-2 text-xs text-muted-foreground">
+   499→                  <img src={portraitFor(t.name)} alt="" aria-hidden className="h-8 w-8 rounded-full object-cover" loading="lazy" />
+   500→                  <span>
+   501→                    <span className="block font-semibold text-foreground">{t.name}</span>
+   502→                    <span>{[t.role, t.city].filter(Boolean).join(" · ")}</span>
+   503→                  </span>
+   504→                </figcaption>
+   505→              </figure>
+   506→            ))}
+   507→          </div>
+   508→        </section>
+   509→      )}
+   510→
+   511→      {/* ── Partner acquisition banner (compact forest card) ─────────────────── */}
+   512→      <section aria-label="Partner with MediSave" className="px-4 pt-7">
+   513→        <div className="forest-gradient relative overflow-hidden rounded-3xl px-5 py-7 text-white">
+   514→          <div aria-hidden className="pointer-events-none absolute -right-10 -top-10 h-40 w-40 rounded-full bg-white/10" />
+   515→          <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[0.6875rem] font-semibold">
+   516→            <BadgeCheck className="h-3.5 w-3.5" aria-hidden /> For clinics, labs &amp; pharmacies
+   517→          </span>
+   518→          <h2 className="mt-3 text-xl font-bold leading-tight">
+   519→            {partnerBanner.headline ?? "Partner with MediSave"}
+   520→          </h2>
+   521→          <p className="mt-1.5 text-[0.8125rem] leading-relaxed text-white/85">
+   522→            {partnerBanner.sub ?? "Fill empty slots and reach new patients in your city."}
+   523→          </p>
+   524→          <Button
+   525→            onClick={() => navigate("/signup?role=agency")}
+   526→            className="mt-4 min-h-11 rounded-full bg-white px-5 text-sm font-semibold text-[#1d1d1f] hover:bg-white/90"
+   527→          >
+   528→            {partnerBanner.cta ?? "Become a partner"} <ArrowRight className="h-4 w-4" aria-hidden />
+   529→          </Button>
+   530→        </div>
+   531→      </section>
+   532→
+   533→      {/* ── FAQ (compact) ─────────────────────────────────────────────────────── */}
+   534→      {boot.faqs.length > 0 && (
+   535→        <section aria-label="Frequently asked questions" className="px-4 pt-7">
+   536→          <h2 className="text-lg font-bold tracking-tight text-ink">FAQs</h2>
+   537→          <Accordion type="single" collapsible className="card-soft mt-3 px-4">
+   538→            {boot.faqs.map((f, i) => (
+   539→              <AccordionItem key={f.id} value={`faq-${i}`} className="border-border last:border-0">
+   540→                <AccordionTrigger className="py-3.5 text-left text-[0.8125rem] font-semibold text-foreground hover:text-primary hover:no-underline">
+   541→                  {f.question}
+   542→                </AccordionTrigger>
+   543→                <AccordionContent className="pb-4 text-[0.8125rem] leading-relaxed text-muted-foreground">
+   544→                  {f.answer}
+   545→                </AccordionContent>
+   546→              </AccordionItem>
+   547→            ))}
+   548→          </Accordion>
+   549→        </section>
+   550→      )}
+   551→
+   552→      {/* ── Medical disclaimer ────────────────────────────────────────────────── */}
+   553→      <section aria-label="Disclaimer" className="px-4 pt-6">
+   554→        <div className="flex items-start gap-3 rounded-2xl border border-border bg-secondary/60 px-4 py-3.5">
+   555→          <Info className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+   556→          <p className="text-xs leading-relaxed text-muted-foreground">
+   557→            MediSave does not provide medical advice or emergency services. For emergencies, contact your local
+   558→            emergency service immediately. Discounts apply to listed services only — always review offer terms
+   559→            before booking.
+   560→          </p>
+   561→        </div>
+   562→      </section>
+   563→    </div>
+   564→  );
+   565→}
+   566→

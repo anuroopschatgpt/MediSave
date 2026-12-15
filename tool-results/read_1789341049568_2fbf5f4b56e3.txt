@@ -1,0 +1,1007 @@
+     1→"use client";
+     2→
+     3→import * as React from "react";
+     4→import { toast } from "sonner";
+     5→import { motion } from "framer-motion";
+     6→import {
+     7→  Apple, ArrowLeft, ArrowRight, Camera, Chrome, Eye, EyeOff, Info, KeyRound, Loader2,
+     8→  Mail, ShieldCheck, Store, UserRound,
+     9→} from "lucide-react";
+    10→import { cn } from "@/lib/utils";
+    11→import { api, ApiError } from "@/lib/client/api";
+    12→import { navigate, useHashRoute } from "@/lib/client/router";
+    13→import { useApp } from "@/lib/client/store";
+    14→import { BrandLogo } from "@/components/brand";
+    15→import { BRAND } from "@/config/brand";
+    16→import { Button } from "@/components/ui/button";
+    17→import { Input } from "@/components/ui/input";
+    18→import { Label } from "@/components/ui/label";
+    19→import { Checkbox } from "@/components/ui/checkbox";
+    20→import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+    21→import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+    22→import { Separator } from "@/components/ui/separator";
+    23→import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp";
+    24→
+    25→// ─── Auth: sign in / sign up (customer & agency partner) ─────────────────────
+    26→// Signup is a client-side step wizard matching the storyboard: Choose Role →
+    27→// Create Account → Verify (OTP) → Complete Profile. The signup POST fires after
+    28→// OTP verification (customer path only); the provider path submits directly
+    29→// from the account form exactly as before.
+    30→
+    31→type Mode = "signin" | "signup";
+    32→type RoleTab = "CUSTOMER" | "AGENCY";
+    33→type SignupStep = 1 | 2 | 3 | 4;
+    34→
+    35→interface FieldErrors {
+    36→  name?: string;
+    37→  email?: string;
+    38→  phone?: string;
+    39→  password?: string;
+    40→  agencyName?: string;
+    41→  category?: string;
+    42→  city?: string;
+    43→  general?: string;
+    44→}
+    45→
+    46→const DEMO_ACCOUNTS = [
+    47→  { label: "Customer", email: "priya.sharma@example.com", password: "Customer@123", icon: UserRound },
+    48→  { label: "Admin", email: "admin@medisave.example", password: "Admin@123", icon: ShieldCheck },
+    49→  { label: "Agency partner", email: "partner2@lifeline.example.com", password: "Partner@123", icon: Store },
+    50→];
+    51→
+    52→const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+    53→const PHONE_RE = /^[6-9]\d{9}$/;
+    54→
+    55→const ROLE_CARDS: Array<{ key: RoleTab; img: string; alt: string; title: string; sub: string }> = [
+    56→  { key: "CUSTOMER", img: "/images/onboard-patient.png", alt: "Smiling young Indian woman holding a smartphone", title: "I'm a Patient", sub: "Find care & save" },
+    57→  { key: "AGENCY", img: "/images/onboard-provider.png", alt: "Smiling Indian male doctor with a stethoscope", title: "I'm a Provider", sub: "Grow your practice" },
+    58→];
+    59→
+    60→const GENDERS = [
+    61→  { value: "FEMALE", label: "Female" },
+    62→  { value: "MALE", label: "Male" },
+    63→  { value: "OTHER", label: "Other" },
+    64→];
+    65→
+    66→function normalisePhone(raw: string): string {
+    67→  return raw.replace(/[\s-]/g, "").replace(/^\+91/, "").replace(/^91(?=\d{10}$)/, "");
+    68→}
+    69→
+    70→/** Route a 422 server message to the matching field where possible */
+    71→function mapServerErrors(message: string): FieldErrors {
+    72→  const m = message.toLowerCase();
+    73→  if (m.includes("password")) return { password: message };
+    74→  if (m.includes("mobile") || m.includes("phone")) return { phone: message };
+    75→  if (m.includes("email")) return m.includes("exists") ? { email: message, general: message } : { email: message };
+    76→  if (m.includes("name")) return { name: message };
+    77→  return { general: message };
+    78→}
+    79→
+    80→function homeForRole(role: string): string {
+    81→  if (role === "AGENCY") return "/partner";
+    82→  if (role === "ADMIN") return "/admin";
+    83→  return "/";
+    84→}
+    85→
+    86→const slideVariants = {
+    87→  enter: (dir: number) => ({ x: dir >= 0 ? 72 : -72, opacity: 0 }),
+    88→  center: { x: 0, opacity: 1 },
+    89→  exit: (dir: number) => ({ x: dir >= 0 ? -72 : 72, opacity: 0 }),
+    90→};
+    91→
+    92→export default function AuthPage({ mode }: { mode: Mode }) {
+    93→  const { ready, user, boot, refreshSession } = useApp();
+    94→  const route = useHashRoute();
+    95→  const nextParam = route.query.get("next");
+    96→  const roleParam = route.query.get("role");
+    97→  const switchParams = React.useMemo(() => {
+    98→    const p = new URLSearchParams();
+    99→    if (nextParam) p.set("next", nextParam);
+   100→    if (roleParam) p.set("role", roleParam);
+   101→    const qs = p.toString();
+   102→    return qs ? `?${qs}` : "";
+   103→  }, [nextParam, roleParam]);
+   104→
+   105→  // Customer signup POST happens after OTP — once it succeeds we suppress the
+   106→  // "already signed in" redirect so the profile step can render.
+   107→  const suppressRedirect = React.useRef(false);
+   108→
+   109→  // Already signed in → leave immediately (unchanged behaviour)
+   110→  React.useEffect(() => {
+   111→    if (ready && user && !suppressRedirect.current) navigate(nextParam ?? homeForRole(user.role), { replace: true });
+   112→  }, [ready, user]);
+   113→
+   114→  const isSignup = mode === "signup";
+   115→  const [signupStep, setSignupStep] = React.useState<SignupStep>(1);
+   116→  const [roleTab, setRoleTab] = React.useState<RoleTab>(roleParam === "AGENCY" || roleParam === "agency" ? "AGENCY" : "CUSTOMER");
+   117→  const [slideDir, setSlideDir] = React.useState(1);
+   118→
+   119→  const [name, setName] = React.useState("");
+   120→  const [email, setEmail] = React.useState("");
+   121→  const [phone, setPhone] = React.useState("");
+   122→  const [password, setPassword] = React.useState("");
+   123→  const [showPw, setShowPw] = React.useState(false);
+   124→  const [emailConsent, setEmailConsent] = React.useState(true);
+   125→  const [whatsappConsent, setWhatsappConsent] = React.useState(false);
+   126→  const [consentsOpen, setConsentsOpen] = React.useState(false);
+   127→  const [agencyName, setAgencyName] = React.useState("");
+   128→  const [categoryId, setCategoryId] = React.useState("");
+   129→  const [cityId, setCityId] = React.useState("");
+   130→  const [addressLine1, setAddressLine1] = React.useState("");
+   131→  const [errors, setErrors] = React.useState<FieldErrors>({});
+   132→  const [conflict, setConflict] = React.useState(false);
+   133→  const [loading, setLoading] = React.useState(false);
+   134→
+   135→  // OTP verification (visual gate — demo only, no SMS is sent)
+   136→  const [otp, setOtp] = React.useState("");
+   137→  const [resendIn, setResendIn] = React.useState(30);
+   138→
+   139→  // Profile completion (step 4)
+   140→  const [profileCity, setProfileCity] = React.useState(BRAND.serviceCity);
+   141→  const [profileAge, setProfileAge] = React.useState("");
+   142→  const [profileGender, setProfileGender] = React.useState("");
+   143→  const [savingProfile, setSavingProfile] = React.useState(false);
+   144→
+   145→  // Filled storyboard inputs: borderless #F3F7F4 rounded-2xl, placeholder-only labels
+   146→  const fieldCls = "h-12 rounded-2xl border-0 bg-secondary text-base placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-primary";
+   147→
+   148→  // Focus the step heading when the wizard moves (keyboard + SR parity with checkout)
+   149→  const firstStepRender = React.useRef(true);
+   150→  React.useEffect(() => {
+   151→    if (!isSignup) return;
+   152→    if (firstStepRender.current) {
+   153→      firstStepRender.current = false;
+   154→      return;
+   155→    }
+   156→    document.getElementById("auth-step-heading")?.focus({ preventScroll: true });
+   157→  }, [signupStep, isSignup]);
+   158→
+   159→  // Resend-code countdown (client-side only)
+   160→  React.useEffect(() => {
+   161→    if (signupStep !== 3 || resendIn <= 0) return;
+   162→    const t = window.setTimeout(() => setResendIn((s) => s - 1), 1000);
+   163→    return () => window.clearTimeout(t);
+   164→  }, [signupStep, resendIn]);
+   165→
+   166→  function validateSignIn(): boolean {
+   167→    const e: FieldErrors = {};
+   168→    if (!EMAIL_RE.test(email.trim())) e.email = "Enter a valid email address.";
+   169→    if (password.length < 1) e.password = "Enter your password.";
+   170→    setErrors(e);
+   171→    return Object.keys(e).length === 0;
+   172→  }
+   173→
+   174→  function validateSignUp(): boolean {
+   175→    const e: FieldErrors = {};
+   176→    if (name.trim().length < 2) e.name = "Please enter your full name.";
+   177→    if (!EMAIL_RE.test(email.trim())) e.email = "Enter a valid email address.";
+   178→    if (!PHONE_RE.test(normalisePhone(phone))) e.phone = "Enter a valid 10-digit Indian mobile number.";
+   179→    if (password.length < 8) e.password = "Password must be at least 8 characters.";
+   180→    if (roleTab === "AGENCY") {
+   181→      if (agencyName.trim().length < 2) e.agencyName = "Please enter your agency's name.";
+   182→      if (!categoryId) e.category = "Select a category.";
+   183→      if (!cityId) e.city = "Select a city.";
+   184→    }
+   185→    setErrors(e);
+   186→    return Object.keys(e).length === 0;
+   187→  }
+   188→
+   189→  async function submitSignIn(ev: React.FormEvent) {
+   190→    ev.preventDefault();
+   191→    setConflict(false);
+   192→    if (!validateSignIn()) return;
+   193→    setLoading(true);
+   194→    try {
+   195→      const res = await api.post<{ user: { id: string; name: string; role: string } }>("/api/auth/signin", {
+   196→        email: email.trim(),
+   197→        password,
+   198→      });
+   199→      await refreshSession();
+   200→      toast.success(`Welcome back, ${res.user.name.split(" ")[0]}`);
+   201→      navigate(nextParam ?? homeForRole(res.user.role), { replace: true });
+   202→    } catch (err) {
+   203→      if (err instanceof ApiError && err.status === 401) {
+   204→        setErrors({ general: "Invalid email or password." });
+   205→      } else if (err instanceof ApiError) {
+   206→        setErrors(mapServerErrors(err.message));
+   207→      } else {
+   208→        setErrors({ general: "Something went wrong. Please try again." });
+   209→      }
+   210→    } finally {
+   211→      setLoading(false);
+   212→    }
+   213→  }
+   214→
+   215→  // Provider path — the signup POST fires directly from the account form
+   216→  // (same payload, same endpoint, same navigation as before).
+   217→  async function submitAgencySignUp(ev: React.FormEvent) {
+   218→    ev.preventDefault();
+   219→    setConflict(false);
+   220→    if (!validateSignUp()) return;
+   221→    setLoading(true);
+   222→    try {
+   223→      const res = await api.post<{ user: { id: string; name: string; role: string } }>("/api/auth/signup", {
+   224→        role: "AGENCY",
+   225→        name: name.trim(),
+   226→        email: email.trim(),
+   227→        phone: normalisePhone(phone),
+   228→        password,
+   229→        emailConsent,
+   230→        whatsappConsent,
+   231→        agency: {
+   232→          name: agencyName.trim(),
+   233→          categoryId,
+   234→          cityId,
+   235→          addressLine1: addressLine1.trim(),
+   236→          phone: normalisePhone(phone),
+   237→        },
+   238→      });
+   239→      await refreshSession();
+   240→      if (res.user.role === "AGENCY") {
+   241→        toast.success("Application started — complete your profile");
+   242→        navigate(nextParam ?? "/partner", { replace: true });
+   243→      } else {
+   244→        toast.success(`Welcome to MediSave, ${res.user.name.split(" ")[0]}`);
+   245→        navigate(nextParam ?? "/", { replace: true });
+   246→      }
+   247→    } catch (err) {
+   248→      if (err instanceof ApiError && err.status === 409) {
+   249→        setErrors(mapServerErrors(err.message));
+   250→        setConflict(true);
+   251→      } else if (err instanceof ApiError && (err.status === 422 || err.status === 400)) {
+   252→        setErrors(mapServerErrors(err.message));
+   253→      } else if (err instanceof ApiError) {
+   254→        setErrors({ general: err.message });
+   255→      } else {
+   256→        setErrors({ general: "Something went wrong. Please try again." });
+   257→      }
+   258→    } finally {
+   259→      setLoading(false);
+   260→    }
+   261→  }
+   262→
+   263→  // Step 2 → Step 3 (customer): client-side validation only, no network call.
+   264→  function continueToVerify(ev: React.FormEvent) {
+   265→    ev.preventDefault();
+   266→    setConflict(false);
+   267→    if (!validateSignUp()) return;
+   268→    setOtp("");
+   269→    setResendIn(30);
+   270→    setSignupStep(3);
+   271→  }
+   272→
+   273→  // Step 3: the EXISTING signup POST now fires here — same endpoint, same
+   274→  // payload and validation as before; only the sequencing changed.
+   275→  async function verifyAndCreateAccount(ev?: React.FormEvent) {
+   276→    ev?.preventDefault();
+   277→    if (otp.length !== 6) {
+   278→      toast.error("Enter the 6-digit code to continue.");
+   279→      return;
+   280→    }
+   281→    setConflict(false);
+   282→    if (!validateSignUp()) {
+   283→      setSignupStep(2);
+   284→      return;
+   285→    }
+   286→    setLoading(true);
+   287→    try {
+   288→      const res = await api.post<{ user: { id: string; name: string; role: string } }>("/api/auth/signup", {
+   289→        role: "CUSTOMER",
+   290→        name: name.trim(),
+   291→        email: email.trim(),
+   292→        phone: normalisePhone(phone),
+   293→        password,
+   294→        emailConsent,
+   295→        whatsappConsent,
+   296→      });
+   297→      await refreshSession();
+   298→      suppressRedirect.current = true;
+   299→      setErrors({});
+   300→      toast.success(`Welcome to MediSave, ${res.user.name.split(" ")[0]}`);
+   301→      setSignupStep(4);
+   302→    } catch (err) {
+   303→      if (err instanceof ApiError && (err.status === 409 || err.status === 422 || err.status === 400)) {
+   304→        setErrors(mapServerErrors(err.message));
+   305→        if (err.status === 409) setConflict(true);
+   306→        setSignupStep(2);
+   307→      } else if (err instanceof ApiError) {
+   308→        setErrors({ general: err.message });
+   309→      } else {
+   310→        setErrors({ general: "Something went wrong. Please try again." });
+   311→      }
+   312→    } finally {
+   313→      setLoading(false);
+   314→    }
+   315→  }
+   316→
+   317→  function resendCode() {
+   318→    if (resendIn > 0) return;
+   319→    setResendIn(30);
+   320→    toast.info("Demo mode: no SMS sent");
+   321→  }
+   322→
+   323→  // Step 4: persist profile (existing endpoint, extended with age/gender).
+   324→  // A save failure never blocks entry.
+   325→  async function submitProfile(ev: React.FormEvent) {
+   326→    ev.preventDefault();
+   327→    const ageNum = profileAge.trim() ? Number(profileAge) : undefined;
+   328→    if (ageNum !== undefined && (!Number.isInteger(ageNum) || ageNum < 1 || ageNum > 120)) {
+   329→      toast.error("Please enter a valid age.");
+   330→      return;
+   331→    }
+   332→    setSavingProfile(true);
+   333→    try {
+   334→      await api.put("/api/customer/profile", {
+   335→        name: name.trim(),
+   336→        city: profileCity,
+   337→        ...(ageNum !== undefined ? { age: ageNum } : {}),
+   338→        ...(profileGender ? { gender: profileGender } : {}),
+   339→      });
+   340→      await refreshSession();
+   341→      toast.success("Profile updated — you're all set");
+   342→    } catch {
+   343→      toast.error("We couldn't save your profile details — you can finish this anytime in your account.");
+   344→    } finally {
+   345→      setSavingProfile(false);
+   346→      navigate(nextParam ?? "/", { replace: true });
+   347→    }
+   348→  }
+   349→
+   350→  function quickFill(acc: (typeof DEMO_ACCOUNTS)[number]) {
+   351→    setEmail(acc.email);
+   352→    setPassword(acc.password);
+   353→    setErrors({});
+   354→    toast(`${acc.label} credentials filled — press Sign in`);
+   355→  }
+   356→
+   357→  const errorBanner = errors.general ? (
+   358→    <div role="alert" className="mb-4 rounded-2xl border border-red-100 bg-red-50 px-3.5 py-3 text-sm text-red-700">
+   359→      {errors.general}
+   360→      {conflict && (
+   361→        <>
+   362→          {" "}
+   363→          <button
+   364→            type="button"
+   365→            onClick={() => navigate(`/signin${nextParam ? `?next=${encodeURIComponent(nextParam)}` : ""}`)}
+   366→            className="font-semibold text-primary underline underline-offset-2"
+   367→          >
+   368→            Sign in instead
+   369→          </button>
+   370→        </>
+   371→      )}
+   372→    </div>
+   373→  ) : null;
+   374→
+   375→  return (
+   376→    <div className="mx-auto min-h-dvh w-full max-w-md bg-white px-5 pb-10 pt-[max(1.25rem,env(safe-area-inset-top))]">
+   377→      {/* ── Top bar: back (signup) or logo (signin) ─────────────────────────── */}
+   378→      {isSignup && signupStep >= 1 && (
+   379→        <button
+   380→          type="button"
+   381→          onClick={() => (signupStep === 1 ? navigate("/") : setSignupStep((s) => (s === 3 ? 2 : 1) as SignupStep))}
+   382→          aria-label="Go back"
+   383→          className="pressable grid h-10 w-10 place-items-center rounded-full bg-secondary text-ink transition hover:bg-accent"
+   384→        >
+   385→          <ArrowLeft className="h-4.5 w-4.5" aria-hidden />
+   386→        </button>
+   387→      )}
+   388→
+   389→      {/* ── SIGN IN ─────────────────────────────────────────────────────────── */}
+   390→      {!isSignup && (
+   391→        <>
+   392→          <div className="mb-7 mt-2 flex flex-col items-center text-center">
+   393→            <button onClick={() => navigate("/")} aria-label="Go to MediSave home" className="pressable rounded-2xl">
+   394→              <BrandLogo size="lg" />
+   395→            </button>
+   396→            <h1 className="navy-heading mt-5 text-2xl sm:text-3xl">Welcome back</h1>
+   397→            <p className="mt-2 text-sm text-muted-foreground">
+   398→              Sign in to access your vouchers, bookings and saved offers.
+   399→            </p>
+   400→          </div>
+   401→
+   402→          <div className="card-soft p-5 sm:p-6">
+   403→            {errorBanner}
+   404→            <form onSubmit={submitSignIn} noValidate className="space-y-4">
+   405→              <div className="space-y-1.5">
+   406→                <Label htmlFor="auth-email" className="sr-only">Email</Label>
+   407→                <Input
+   408→                  id="auth-email"
+   409→                  type="email"
+   410→                  inputMode="email"
+   411→                  autoComplete="email"
+   412→                  placeholder="Email"
+   413→                  value={email}
+   414→                  onChange={(e) => setEmail(e.target.value)}
+   415→                  className={cn(fieldCls, errors.email && "border border-red-300 focus-visible:ring-red-200")}
+   416→                  aria-invalid={!!errors.email}
+   417→                />
+   418→                {errors.email && <p className="text-xs text-red-600">{errors.email}</p>}
+   419→              </div>
+   420→
+   421→              <div className="space-y-1.5">
+   422→                <Label htmlFor="auth-password" className="sr-only">Password</Label>
+   423→                <div className="relative">
+   424→                  <Input
+   425→                    id="auth-password"
+   426→                    type={showPw ? "text" : "password"}
+   427→                    autoComplete="current-password"
+   428→                    placeholder="Password"
+   429→                    value={password}
+   430→                    onChange={(e) => setPassword(e.target.value)}
+   431→                    className={cn(fieldCls, "pr-12", errors.password && "border border-red-300 focus-visible:ring-red-200")}
+   432→                    aria-invalid={!!errors.password}
+   433→                  />
+   434→                  <button
+   435→                    type="button"
+   436→                    onClick={() => setShowPw((v) => !v)}
+   437→                    aria-label={showPw ? "Hide password" : "Show password"}
+   438→                    className="absolute inset-y-0 right-0 grid w-12 place-items-center text-muted-foreground transition hover:text-foreground"
+   439→                  >
+   440→                    {showPw ? <EyeOff className="h-4.5 w-4.5" /> : <Eye className="h-4.5 w-4.5" />}
+   441→                  </button>
+   442→                </div>
+   443→                {errors.password && <p className="text-xs text-red-600">{errors.password}</p>}
+   444→              </div>
+   445→
+   446→              <Button type="submit" disabled={loading} className="h-12 w-full rounded-full text-base font-semibold">
+   447→                {loading ? (
+   448→                  <>
+   449→                    <Loader2 className="h-4.5 w-4.5 animate-spin" aria-hidden /> Signing in…
+   450→                  </>
+   451→                ) : (
+   452→                  "Sign In"
+   453→                )}
+   454→              </Button>
+   455→            </form>
+   456→
+   457→            <p className="mt-4 text-center text-sm text-muted-foreground">
+   458→              New to MediSave?{" "}
+   459→              <button onClick={() => navigate(`/signup${switchParams}`)} className="font-semibold text-primary hover:underline">
+   460→                Sign Up
+   461→              </button>
+   462→            </p>
+   463→          </div>
+   464→
+   465→          <div className="mt-6 rounded-2xl bg-secondary p-4 sm:p-5">
+   466→            <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+   467→              <KeyRound className="h-3.5 w-3.5" /> Demo accounts — replace before launch
+   468→            </p>
+   469→            <div className="mt-3 space-y-2">
+   470→              {DEMO_ACCOUNTS.map((acc) => (
+   471→                <div key={acc.email} className="flex items-center justify-between gap-3 rounded-xl bg-white px-3.5 py-2.5">
+   472→                  <div className="min-w-0">
+   473→                    <p className="text-sm font-semibold text-foreground">{acc.label}</p>
+   474→                    <p className="truncate text-xs text-muted-foreground">{acc.email}</p>
+   475→                  </div>
+   476→                  <button
+   477→                    type="button"
+   478→                    onClick={() => quickFill(acc)}
+   479→                    className="pressable min-h-11 shrink-0 rounded-full border border-border bg-white px-4 text-sm font-semibold text-primary transition hover:bg-accent"
+   480→                  >
+   481→                    Fill
+   482→                  </button>
+   483→                </div>
+   484→              ))}
+   485→            </div>
+   486→          </div>
+   487→        </>
+   488→      )}
+   489→
+   490→      {/* ── SIGN UP WIZARD ──────────────────────────────────────────────────── */}
+   491→      {isSignup && (
+   492→        <div className="mt-4">
+   493→          {errorBanner}
+   494→
+   495→          {/* Step 1 — Choose Your Role (storyboard S3) */}
+   496→          {signupStep === 1 && (
+   497→            <motion.div key="role" initial="enter" animate="center" exit="exit" custom={slideDir} variants={slideVariants} transition={{ duration: 0.25, ease: "easeOut" }}>
+   498→              <h1 id="auth-step-heading" tabIndex={-1} className="text-2xl font-bold tracking-tight text-ink outline-none">
+   499→                Choose Your Role
+   500→              </h1>
+   501→              <div role="radiogroup" aria-label="Account type" className="mt-5 space-y-4">
+   502→                {ROLE_CARDS.map((r) => {
+   503→                  const selected = roleTab === r.key;
+   504→                  const isPatient = r.key === "CUSTOMER";
+   505→                  return (
+   506→                    <button
+   507→                      key={r.key}
+   508→                      type="button"
+   509→                      role="radio"
+   510→                      aria-checked={selected}
+   511→                      onClick={() => {
+   512→                        if (roleTab === r.key) {
+   513→                          // Tapping the already-selected card advances (fast path)
+   514→                          setErrors({});
+   515→                          setConflict(false);
+   516→                          setSignupStep(2);
+   517→                          return;
+   518→                        }
+   519→                        setRoleTab(r.key);
+   520→                        setErrors({});
+   521→                        setConflict(false);
+   522→                      }}
+   523→                      className={cn(
+   524→                        "pressable relative flex h-[188px] w-full items-stretch justify-between overflow-hidden rounded-3xl text-left shadow-[0_18px_36px_-22px_rgba(6,44,28,0.45)] transition",
+   525→                        selected ? "ring-2 ring-primary ring-offset-2 ring-offset-white" : "ring-0"
+   526→                      )}
+   527→                    >
+   528→                      {/* Full-bleed portrait — blends into the tinted card (medisave3) */}
+   529→                      <img
+   530→                        src={r.img}
+   531→                        alt={r.alt}
+   532→                        className="absolute inset-0 h-full w-full object-cover object-[68%_18%]"
+   533→                      />
+   534→                      {/* Legibility scrim over the left text zone */}
+   535→                      <span
+   536→                        aria-hidden
+   537→                        className={cn(
+   538→                          "absolute inset-0 bg-gradient-to-r via-55%",
+   539→                          isPatient
+   540→                            ? "from-[#ecfbf3]/97 from-0% via-[#c8f0dd]/80 to-transparent"
+   541→                            : "from-[#eef6fb]/97 from-0% via-[#d3e9f5]/80 to-transparent"
+   542→                        )}
+   543→                      />
+   544→                      {/* Faint watermark (heart-plus / plus) — medisave3 accents */}
+   545→                      <svg viewBox="0 0 48 48" aria-hidden className={cn("absolute right-4 top-4 h-12 w-12", isPatient ? "text-white/70" : "text-sky-200/80")} fill="currentColor">
+   546→                        {isPatient ? (
+   547→                          <path d="M24 42C20.8 39.5 6 29 6 18.5 6 11.9 11.2 7 17.3 7c2.9 0 5.2 1.3 6.7 3.3C25.5 8.3 27.8 7 30.7 7 36.8 7 42 11.9 42 18.5 42 29 27.2 39.5 24 42Z" opacity="0.9" />
+   548→                        ) : (
+   549→                          <path d="M17 4h14v13h13v14H31v13H17V31H4V17h13V4Z" />
+   550→                        )}
+   551→                      </svg>
+   552→
+   553→                      {/* Text zone */}
+   554→                      <span className="relative z-10 flex min-w-0 flex-1 flex-col justify-between p-5">
+   555→                        <span className="flex flex-col gap-1">
+   556→                          <span className="text-[1.35rem] font-extrabold leading-tight tracking-tight text-ink">{r.title}</span>
+   557→                          <span className="text-[0.95rem] font-medium text-slate-500">{r.sub}</span>
+   558→                        </span>
+   559→                        <span
+   560→                          aria-hidden
+   561→                          className={cn(
+   562→                            "grid h-12 w-12 place-items-center rounded-full transition",
+   563→                            isPatient ? "bg-[#d3f2e2] text-ink" : "bg-[#d8eaf7] text-ink",
+   564→                            selected && "ring-2 ring-primary/60"
+   565→                          )}
+   566→                        >
+   567→                          <ArrowRight className="h-5 w-5" />
+   568→                        </span>
+   569→                      </span>
+   570→                    </button>
+   571→                  );
+   572→                })}
+   573→              </div>
+   574→
+   575→              {/* Advance CTA (ink pill — storyboard dark button) */}
+   576→              <Button
+   577→                type="button"
+   578→                onClick={() => setSignupStep(2)}
+   579→                className="pressable mt-6 min-h-13 w-full rounded-full bg-ink text-base font-semibold text-white hover:bg-ink/90"
+   580→              >
+   581→                Continue
+   582→              </Button>
+   583→            </motion.div>
+   584→          )}
+   585→
+   586→          {/* Steps 2–4 forms live in a plain white sheet */}
+   587→          {signupStep >= 2 && (
+   588→            <div className="pt-1">
+   589→              {/* Step 2 — Create Account (storyboard S4) */}
+   590→              {signupStep === 2 && (
+   591→                <motion.div key="account" initial="enter" animate="center" exit="exit" custom={slideDir} variants={slideVariants} transition={{ duration: 0.25, ease: "easeOut" }}>
+   592→                  <h1 id="auth-step-heading" tabIndex={-1} className="text-2xl font-bold tracking-tight text-ink outline-none">
+   593→                    {roleTab === "AGENCY" ? "List Your Practice" : "Create Account"}
+   594→                  </h1>
+   595→                  <p className="mt-1.5 text-sm text-muted-foreground">
+   596→                    {roleTab === "AGENCY"
+   597→                      ? "Start your agency application — it begins in draft and you can finish it from the partner portal."
+   598→                      : "Join MediSave to access trusted healthcare offers"}
+   599→                  </p>
+   600→
+   601→                  <form onSubmit={roleTab === "AGENCY" ? submitAgencySignUp : continueToVerify} noValidate className="mt-5 space-y-4">
+   602→                    <div className="space-y-1">
+   603→                      <Label htmlFor="su-name" className="sr-only">Full Name</Label>
+   604→                      <Input
+   605→                        id="su-name"
+   606→                        autoComplete="name"
+   607→                        placeholder="Full Name"
+   608→                        value={name}
+   609→                        onChange={(e) => setName(e.target.value)}
+   610→                        className={cn(fieldCls, errors.name && "border border-red-300 focus-visible:ring-red-200")}
+   611→                        aria-invalid={!!errors.name}
+   612→                      />
+   613→                      {errors.name && <p className="text-xs text-red-600">{errors.name}</p>}
+   614→                    </div>
+   615→
+   616→                    <div className="space-y-1">
+   617→                      <Label htmlFor="su-phone" className="sr-only">Mobile Number</Label>
+   618→                      <div className="relative">
+   619→                        <span className="pointer-events-none absolute inset-y-0 left-4 flex items-center text-sm font-medium text-muted-foreground">
+   620→                          +91
+   621→                        </span>
+   622→                        <Input
+   623→                          id="su-phone"
+   624→                          type="tel"
+   625→                          inputMode="numeric"
+   626→                          autoComplete="tel-national"
+   627→                          placeholder="Mobile Number"
+   628→                          maxLength={11}
+   629→                          value={phone}
+   630→                          onChange={(e) => setPhone(e.target.value.replace(/[^\d\s]/g, ""))}
+   631→                          className={cn(fieldCls, "pl-12", errors.phone && "border border-red-300 focus-visible:ring-red-200")}
+   632→                          aria-invalid={!!errors.phone}
+   633→                        />
+   634→                      </div>
+   635→                      {errors.phone && <p className="text-xs text-red-600">{errors.phone}</p>}
+   636→                    </div>
+   637→
+   638→                    <div className="space-y-1">
+   639→                      <Label htmlFor="su-email" className="sr-only">Email</Label>
+   640→                      <Input
+   641→                        id="su-email"
+   642→                        type="email"
+   643→                        inputMode="email"
+   644→                        autoComplete="email"
+   645→                        placeholder="Email"
+   646→                        value={email}
+   647→                        onChange={(e) => setEmail(e.target.value)}
+   648→                        className={cn(fieldCls, errors.email && "border border-red-300 focus-visible:ring-red-200")}
+   649→                        aria-invalid={!!errors.email}
+   650→                      />
+   651→                      {errors.email && <p className="text-xs text-red-600">{errors.email}</p>}
+   652→                      <p className="text-[0.6875rem] text-muted-foreground">For your voucher and booking confirmations.</p>
+   653→                    </div>
+   654→
+   655→                    <div className="space-y-1">
+   656→                      <Label htmlFor="su-password" className="sr-only">Password</Label>
+   657→                      <div className="relative">
+   658→                        <Input
+   659→                          id="su-password"
+   660→                          type={showPw ? "text" : "password"}
+   661→                          autoComplete="new-password"
+   662→                          placeholder="Password (min 8 characters)"
+   663→                          value={password}
+   664→                          onChange={(e) => setPassword(e.target.value)}
+   665→                          className={cn(fieldCls, "pr-12", errors.password && "border border-red-300 focus-visible:ring-red-200")}
+   666→                          aria-invalid={!!errors.password}
+   667→                        />
+   668→                        <button
+   669→                          type="button"
+   670→                          onClick={() => setShowPw((v) => !v)}
+   671→                          aria-label={showPw ? "Hide password" : "Show password"}
+   672→                          className="absolute inset-y-0 right-0 grid w-12 place-items-center text-muted-foreground transition hover:text-foreground"
+   673→                        >
+   674→                          {showPw ? <EyeOff className="h-4.5 w-4.5" /> : <Eye className="h-4.5 w-4.5" />}
+   675→                        </button>
+   676→                      </div>
+   677→                      {errors.password && <p className="text-xs text-red-600">{errors.password}</p>}
+   678→                    </div>
+   679→
+   680→                    {roleTab === "AGENCY" && (
+   681→                      <div className="space-y-4 rounded-2xl bg-secondary p-4">
+   682→                        <p className="flex items-center gap-1.5 text-sm font-semibold text-ink">
+   683→                          <Store className="h-4 w-4 text-primary" /> About your agency
+   684→                        </p>
+   685→                        <div className="space-y-1.5">
+   686→                          <Label htmlFor="su-agency">Agency name</Label>
+   687→                          <Input
+   688→                            id="su-agency"
+   689→                            placeholder="e.g. Apollo Clinic"
+   690→                            value={agencyName}
+   691→                            onChange={(e) => setAgencyName(e.target.value)}
+   692→                            className={cn(fieldCls, errors.agencyName && "border border-red-300 focus-visible:ring-red-200")}
+   693→                            aria-invalid={!!errors.agencyName}
+   694→                          />
+   695→                          {errors.agencyName && <p className="text-xs text-red-600">{errors.agencyName}</p>}
+   696→                        </div>
+   697→                        <div className="grid gap-4 sm:grid-cols-2">
+   698→                          <div className="space-y-1.5">
+   699→                            <Label htmlFor="su-category">Category</Label>
+   700→                            <Select value={categoryId || undefined} onValueChange={setCategoryId}>
+   701→                              <SelectTrigger id="su-category" className={cn(fieldCls, errors.category && "border border-red-300")} aria-invalid={!!errors.category}>
+   702→                                <SelectValue placeholder="Select category" />
+   703→                              </SelectTrigger>
+   704→                              <SelectContent>
+   705→                                {(boot?.categories ?? []).map((c) => (
+   706→                                  <SelectItem key={c.id} value={c.id}>
+   707→                                    {c.name}
+   708→                                  </SelectItem>
+   709→                                ))}
+   710→                              </SelectContent>
+   711→                            </Select>
+   712→                            {errors.category && <p className="text-xs text-red-600">{errors.category}</p>}
+   713→                          </div>
+   714→                          <div className="space-y-1.5">
+   715→                            <Label htmlFor="su-city">City</Label>
+   716→                            <Select value={cityId || undefined} onValueChange={setCityId}>
+   717→                              <SelectTrigger id="su-city" className={cn(fieldCls, errors.city && "border border-red-300")} aria-invalid={!!errors.city}>
+   718→                                <SelectValue placeholder="Select city" />
+   719→                              </SelectTrigger>
+   720→                              <SelectContent>
+   721→                                {(boot?.cities ?? []).map((c) => (
+   722→                                  <SelectItem key={c.id} value={c.id}>
+   723→                                    {c.name}
+   724→                                  </SelectItem>
+   725→                                ))}
+   726→                              </SelectContent>
+   727→                            </Select>
+   728→                            {errors.city && <p className="text-xs text-red-600">{errors.city}</p>}
+   729→                          </div>
+   730→                        </div>
+   731→                        <div className="space-y-1.5">
+   732→                          <Label htmlFor="su-address">Address line</Label>
+   733→                          <Input
+   734→                            id="su-address"
+   735→                            placeholder="Shop / building, street, area"
+   736→                            value={addressLine1}
+   737→                            onChange={(e) => setAddressLine1(e.target.value)}
+   738→                            className={fieldCls}
+   739→                          />
+   740→                        </div>
+   741→                        <p className="rounded-xl bg-white px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+   742→                          Your agency profile starts in draft. Add details, offers and banking from the partner portal, then submit for
+   743→                          verification.
+   744→                        </p>
+   745→                      </div>
+   746→                    )}
+   747→
+   748→                    {/* Communication consents — collapsed to keep the screen clean */}
+   749→                    <Collapsible open={consentsOpen} onOpenChange={setConsentsOpen}>
+   750→                      <CollapsibleTrigger className="flex min-h-9 w-full items-center justify-between rounded-xl px-1 text-xs font-semibold text-muted-foreground transition hover:text-foreground">
+   751→                        Communication preferences (optional)
+   752→                        <span aria-hidden>{consentsOpen ? "−" : "+"}</span>
+   753→                      </CollapsibleTrigger>
+   754→                      <CollapsibleContent className="mt-2 space-y-2.5 rounded-2xl bg-secondary p-4">
+   755→                        <label className="flex min-h-11 cursor-pointer items-start gap-3 text-sm leading-snug text-foreground">
+   756→                          <Checkbox
+   757→                            checked={emailConsent}
+   758→                            onCheckedChange={(v) => setEmailConsent(v === true)}
+   759→                            className="mt-0.5"
+   760→                            aria-label="Email me offers and booking updates"
+   761→                          />
+   762→                          <span>
+   763→                            Email me offers and booking updates
+   764→                            <span className="block text-xs text-muted-foreground">You can change this anytime in Profile.</span>
+   765→                          </span>
+   766→                        </label>
+   767→                        <label className="flex min-h-11 cursor-pointer items-start gap-3 text-sm leading-snug text-foreground">
+   768→                          <Checkbox
+   769→                            checked={whatsappConsent}
+   770→                            onCheckedChange={(v) => setWhatsappConsent(v === true)}
+   771→                            className="mt-0.5"
+   772→                            aria-label="Send me updates on WhatsApp"
+   773→                          />
+   774→                          <span>
+   775→                            Send me updates on WhatsApp
+   776→                            <span className="block text-xs text-muted-foreground">Voucher codes and reminders.</span>
+   777→                          </span>
+   778→                        </label>
+   779→                      </CollapsibleContent>
+   780→                    </Collapsible>
+   781→
+   782→                    <Button type="submit" disabled={loading} className="pressable h-[52px] w-full rounded-full bg-ink text-base font-semibold text-white hover:bg-[#0e231b]">
+   783→                      {loading ? (
+   784→                        <>
+   785→                          <Loader2 className="h-4.5 w-4.5 animate-spin" aria-hidden />
+   786→                          {roleTab === "AGENCY" ? "Starting application…" : "Creating account…"}
+   787→                        </>
+   788→                      ) : roleTab === "AGENCY" ? (
+   789→                        "Start partner application"
+   790→                      ) : (
+   791→                        "Create Account"
+   792→                      )}
+   793→                    </Button>
+   794→                  </form>
+   795→
+   796→                  {roleTab === "CUSTOMER" && (
+   797→                    <>
+   798→                      <div className="mt-5 flex items-center gap-3" aria-hidden>
+   799→                        <Separator className="flex-1" />
+   800→                        <span className="text-xs text-muted-foreground">or continue with</span>
+   801→                        <Separator className="flex-1" />
+   802→                      </div>
+   803→                      <div className="mt-3 grid grid-cols-3 gap-3">
+   804→                        {[
+   805→                          { icon: Apple, label: "Apple" },
+   806→                          { icon: Chrome, label: "Google" },
+   807→                          { icon: Mail, label: "Email link" },
+   808→                        ].map((s) => (
+   809→                          <button
+   810→                            key={s.label}
+   811→                            type="button"
+   812→                            aria-label={`Continue with ${s.label} — coming soon`}
+   813→                            onClick={() => toast.info("Social sign-in coming soon")}
+   814→                            className="pressable grid h-12 place-items-center rounded-full border-[1.5px] border-border bg-white text-foreground/70 transition hover:bg-secondary"
+   815→                          >
+   816→                            <s.icon className="h-4.5 w-4.5" />
+   817→                          </button>
+   818→                        ))}
+   819→                      </div>
+   820→                    </>
+   821→                  )}
+   822→
+   823→                  <p className="mt-5 text-center text-sm text-muted-foreground">
+   824→                    Already have an account?{" "}
+   825→                    <button onClick={() => navigate(`/signin${switchParams}`)} className="font-semibold text-primary hover:underline">
+   826→                      Sign In
+   827→                    </button>
+   828→                  </p>
+   829→                </motion.div>
+   830→              )}
+   831→
+   832→              {/* Step 3 — Verify Your Number (storyboard S5; POST fires here) */}
+   833→              {signupStep === 3 && (
+   834→                <motion.div key="verify" initial="enter" animate="center" exit="exit" custom={slideDir} variants={slideVariants} transition={{ duration: 0.25, ease: "easeOut" }}>
+   835→                  <h1 id="auth-step-heading" tabIndex={-1} className="text-2xl font-bold tracking-tight text-ink outline-none">
+   836→                    Verify Your Number
+   837→                  </h1>
+   838→                  <p className="mt-1.5 text-sm text-muted-foreground">
+   839→                    We've sent a 6-digit code to <span className="font-semibold text-ink">+91 •••••{normalisePhone(phone).slice(-5)}</span>
+   840→                  </p>
+   841→
+   842→                  <form onSubmit={verifyAndCreateAccount} noValidate className="mt-6 space-y-5">
+   843→                    <InputOTP
+   844→                      maxLength={6}
+   845→                      value={otp}
+   846→                      onChange={setOtp}
+   847→                      disabled={loading}
+   848→                      aria-label="6-digit verification code"
+   849→                      containerClassName="justify-center"
+   850→                    >
+   851→                      <InputOTPGroup className="gap-2.5">
+   852→                        {[0, 1, 2, 3, 4, 5].map((i) => (
+   853→                          <InputOTPSlot
+   854→                            key={i}
+   855→                            index={i}
+   856→                            className="h-14 w-12 rounded-2xl border-2 bg-white text-lg font-bold text-ink caret-primary shadow-sm first:rounded-2xl last:rounded-2xl first:border-2 last:border-2 data-[active=true]:border-primary"
+   857→                          />
+   858→                        ))}
+   859→                      </InputOTPGroup>
+   860→                    </InputOTP>
+   861→
+   862→                    <p className="text-center text-xs text-muted-foreground">
+   863→                      Demo verification — enter any 6 digits (e.g. 123456)
+   864→                    </p>
+   865→
+   866→                    <Button
+   867→                      type="submit"
+   868→                      disabled={otp.length !== 6 || loading}
+   869→                      className="pressable h-[52px] w-full rounded-full text-base font-semibold"
+   870→                    >
+   871→                      {loading ? (
+   872→                        <>
+   873→                          <Loader2 className="h-4.5 w-4.5 animate-spin" aria-hidden /> Verifying…
+   874→                        </>
+   875→                      ) : (
+   876→                        "Verify & Create Account"
+   877→                      )}
+   878→                    </Button>
+   879→                  </form>
+   880→
+   881→                  <div className="mt-4 text-center">
+   882→                    {resendIn > 0 ? (
+   883→                      <p className="text-sm text-muted-foreground">
+   884→                        Didn't receive code? Resend in{" "}
+   885→                        <span className="font-semibold text-primary">{resendIn}s</span>
+   886→                      </p>
+   887→                    ) : (
+   888→                      <button
+   889→                        type="button"
+   890→                        onClick={resendCode}
+   891→                        className="min-h-11 rounded-full px-4 text-sm font-semibold text-primary transition hover:underline"
+   892→                      >
+   893→                        Didn't receive code? Resend now
+   894→                      </button>
+   895→                    )}
+   896→                  </div>
+   897→                </motion.div>
+   898→              )}
+   899→
+   900→              {/* Step 4 — Complete Your Profile (storyboard S6) */}
+   901→              {signupStep === 4 && (
+   902→                <motion.div key="profile" initial="enter" animate="center" exit="exit" custom={slideDir} variants={slideVariants} transition={{ duration: 0.25, ease: "easeOut" }}>
+   903→                  <h1 id="auth-step-heading" tabIndex={-1} className="text-center text-2xl font-bold tracking-tight text-ink outline-none">
+   904→                    Complete Your Profile
+   905→                  </h1>
+   906→                  <p className="mt-1.5 text-center text-sm text-muted-foreground">Just a few details so bookings feel personal.</p>
+   907→
+   908→                  <div className="mt-6 flex justify-center">
+   909→                    <div className="relative">
+   910→                      <img
+   911→                        src="/images/avatar-aaranya.png"
+   912→                        alt=""
+   913→                        aria-hidden
+   914→                        className="h-[88px] w-[88px] rounded-full object-cover ring-4 ring-accent"
+   915→                      />
+   916→                      <span aria-hidden className="absolute -bottom-0.5 -right-0.5 grid h-7 w-7 place-items-center rounded-full bg-white shadow-md ring-1 ring-border">
+   917→                        <Camera className="h-3.5 w-3.5 text-primary" />
+   918→                      </span>
+   919→                    </div>
+   920→                  </div>
+   921→
+   922→                  <form onSubmit={submitProfile} noValidate className="mt-6 space-y-4">
+   923→                    <div className="space-y-1">
+   924→                      <Label htmlFor="pf-name" className="sr-only">Name</Label>
+   925→                      <Input
+   926→                        id="pf-name"
+   927→                        autoComplete="name"
+   928→                        placeholder="Name"
+   929→                        value={name}
+   930→                        onChange={(e) => setName(e.target.value)}
+   931→                        className={fieldCls}
+   932→                      />
+   933→                    </div>
+   934→
+   935→                    <div className="grid grid-cols-2 gap-4">
+   936→                      <div className="space-y-1">
+   937→                        <Label htmlFor="pf-age" className="sr-only">Age</Label>
+   938→                        <Input
+   939→                          id="pf-age"
+   940→                          type="number"
+   941→                          inputMode="numeric"
+   942→                          min={1}
+   943→                          max={120}
+   944→                          placeholder="Age"
+   945→                          value={profileAge}
+   946→                          onChange={(e) => setProfileAge(e.target.value.replace(/[^\d]/g, ""))}
+   947→                          className={fieldCls}
+   948→                        />
+   949→                      </div>
+   950→                      <div className="space-y-1">
+   951→                        <Label htmlFor="pf-gender" className="sr-only">Gender</Label>
+   952→                        <Select value={profileGender || undefined} onValueChange={setProfileGender}>
+   953→                          <SelectTrigger id="pf-gender" className={cn(fieldCls, "border-0")}>
+   954→                            <SelectValue placeholder="Gender" />
+   955→                          </SelectTrigger>
+   956→                          <SelectContent>
+   957→                            {GENDERS.map((g) => (
+   958→                              <SelectItem key={g.value} value={g.value}>{g.label}</SelectItem>
+   959→                            ))}
+   960→                          </SelectContent>
+   961→                        </Select>
+   962→                      </div>
+   963→                    </div>
+   964→
+   965→                    <div className="space-y-1">
+   966→                      <Label htmlFor="pf-city" className="sr-only">City</Label>
+   967→                      <Select value={profileCity} onValueChange={setProfileCity}>
+   968→                        <SelectTrigger id="pf-city" className={fieldCls}>
+   969→                          <SelectValue placeholder="Select your city" />
+   970→                        </SelectTrigger>
+   971→                        <SelectContent>
+   972→                          {Array.from(new Set([BRAND.serviceCity, ...(boot?.cities ?? []).map((c) => c.name)])).map((c) => (
+   973→                            <SelectItem key={c} value={c}>{c}</SelectItem>
+   974→                          ))}
+   975→                        </SelectContent>
+   976→                      </Select>
+   977→                      <p className="flex items-start gap-1.5 text-xs leading-relaxed text-muted-foreground">
+   978→                        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+   979→                        MediSave currently operates in {BRAND.serviceCity} only. More cities coming soon.
+   980→                      </p>
+   981→                    </div>
+   982→
+   983→                    <Button type="submit" disabled={savingProfile} className="pressable h-[52px] w-full rounded-full text-base font-semibold">
+   984→                      {savingProfile ? (
+   985→                        <>
+   986→                          <Loader2 className="h-4.5 w-4.5 animate-spin" aria-hidden /> Saving…
+   987→                        </>
+   988→                      ) : (
+   989→                        "Continue"
+   990→                      )}
+   991→                    </Button>
+   992→                  </form>
+   993→                </motion.div>
+   994→              )}
+   995→            </div>
+   996→          )}
+   997→        </div>
+   998→      )}
+   999→
+  1000→      <p className="mt-8 flex items-start justify-center gap-1.5 px-2 text-center text-xs leading-relaxed text-muted-foreground">
+  1001→        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+  1002→        MediSave is a healthcare savings platform. We never ask for medical records, symptoms or prescriptions.
+  1003→      </p>
+  1004→    </div>
+  1005→  );
+  1006→}
+  1007→

@@ -1,0 +1,800 @@
+     1→"use client";
+     2→
+     3→import * as React from "react";
+     4→import {
+     5→  Phone, Share2, Heart, MapPin, Navigation, CalendarDays, Clock, Check, X, FileText,
+     6→  Globe, Mail, Building2, Search, BadgePercent, Layers, ChevronRight, Info, BadgeCheck, ShieldCheck, ArrowRight,
+     7→} from "lucide-react";
+     8→import { toast } from "sonner";
+     9→import { navigate, useHashRoute } from "@/lib/client/router";
+    10→import { api } from "@/lib/client/api";
+    11→import { cn } from "@/lib/utils";
+    12→import { formatINR } from "@/lib/money";
+    13→import { agencyHeroFor, localityDistance } from "@/lib/imagery";
+    14→import {
+    15→  VerifiedBadge, RatingStars, DiscountBadge, PayLabels, AddressLine, HoursPill,
+    16→  EmptyState, ErrorState, CardSkeleton,
+    17→} from "@/components/shared/bits";
+    18→import {
+    19→  AgencyCard, useSaved,
+    20→  type AgencyCardData, type OfferCardData,
+    21→} from "@/components/shared/cards";
+    22→import { Button } from "@/components/ui/button";
+    23→import { Skeleton } from "@/components/ui/skeleton";
+    24→import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+    25→import { Separator } from "@/components/ui/separator";
+    26→import { JsonLd, useDocTitle, isOpenNow, todayHoursLabel, hoursSummary, shareOrCopy, telDigits } from "./helpers";
+    27→
+    28→// ─── AgencyDetailPage — storyboard S10 provider details ──────────────────────
+    29→
+    30→interface DetailOffer extends OfferCardData {
+    31→  description?: string | null;
+    32→  dailyCap?: number | null;
+    33→  combinable?: boolean;
+    34→  inclusions?: string[];
+    35→  exclusions?: string[];
+    36→  terms?: string[];
+    37→  blackoutDates?: string[];
+    38→}
+    39→
+    40→interface DetailData {
+    41→  agency: AgencyCardData & {
+    42→    addressLine1?: string;
+    43→    addressLine2?: string | null;
+    44→    landmark?: string | null;
+    45→    pincode?: string | null;
+    46→    phone?: string | null;
+    47→    whatsapp?: string | null;
+    48→    email?: string | null;
+    49→    website?: string | null;
+    50→    legalName?: string | null;
+    51→    gstin?: string | null;
+    52→    hours?: unknown;
+    53→    viewCount?: number;
+    54→    billDiscountPct?: number | null;
+    55→  };
+    56→  offers: DetailOffer[];
+    57→  services: Array<{ id: string; name: string; description: string | null; priceFrom: number; durationMin: number | null }>;
+    58→  reviews: Array<{ id: string; rating: number; title: string | null; comment: string | null; createdAt: string; customerName: string }>;
+    59→  similar: AgencyCardData[];
+    60→}
+    61→
+    62→const GENERIC_TERMS = [
+    63→  "The voucher must be presented and verified at the agency counter before the discount is applied.",
+    64→  "Discounted prices are as listed at the time of booking; the agency may update prices and offer terms from time to time.",
+    65→  "Cancellations and refunds follow MediSave's cancellation policy and the specific offer's terms.",
+    66→  "Offers cannot be exchanged for cash or credit.",
+    67→  "MediSave is a discovery and booking platform — all medical services are provided solely by the agency.",
+    68→];
+    69→
+    70→function expiryText(expiresAt: string | Date, isLimitedTime?: boolean): { label: string; soon: boolean } {
+    71→  const d = new Date(expiresAt);
+    72→  const days = Math.ceil((d.getTime() - Date.now()) / 86400000);
+    73→  if (isLimitedTime || days <= 7) return { label: "Limited-time offer", soon: true };
+    74→  return { label: `Valid till ${d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}`, soon: false };
+    75→}
+    76→
+    77→/** First sentence of the about text — the storyboard "credentials" line */
+    78→function credentialsLine(about: string | null | undefined, fallback: string): string {
+    79→  if (!about) return fallback;
+    80→  const m = about.match(/^(.+?[.!?])(\s|$)/);
+    81→  const line = (m ? m[1] : about).trim();
+    82→  return line.length > 130 ? `${line.slice(0, 128).trimEnd()}…` : line;
+    83→}
+    84→
+    85→type DetailTab = "offers" | "about" | "services" | "reviews";
+    86→
+    87→export default function AgencyDetailPage({ slug }: { slug: string }) {
+    88→  const route = useHashRoute();
+    89→  const [data, setData] = React.useState<DetailData | null>(null);
+    90→  const [loading, setLoading] = React.useState(true);
+    91→  const [notFound, setNotFound] = React.useState(false);
+    92→  const [error, setError] = React.useState(false);
+    93→  const [retryKey, setRetryKey] = React.useState(0);
+    94→  const [tab, setTab] = React.useState<DetailTab>("offers");
+    95→  const [detailOffer, setDetailOffer] = React.useState<DetailOffer | null>(null);
+    96→
+    97→  const { savedIds, toggle } = useSaved();
+    98→
+    99→  const load = React.useCallback(async () => {
+   100→    setLoading(true);
+   101→    setNotFound(false);
+   102→    setError(false);
+   103→    try {
+   104→      const res = await api.get<DetailData>(`/api/public/agencies/${encodeURIComponent(slug)}`);
+   105→      setData(res);
+   106→    } catch (e) {
+   107→      if (e instanceof Error && "status" in e && (e as { status?: number }).status === 404) setNotFound(true);
+   108→      else setError(true);
+   109→    } finally {
+   110→      setLoading(false);
+   111→    }
+   112→  }, [slug]);
+   113→
+   114→  React.useEffect(() => {
+   115→    load();
+   116→    setTab("offers");
+   117→    setDetailOffer(null);
+   118→  }, [load, retryKey]);
+   119→
+   120→  const agency = data?.agency;
+   121→
+   122→  useDocTitle(agency ? `${agency.name} — offers, services & booking | MediSave` : "Agency | MediSave");
+   123→
+   124→  // Deep link: /agency/{slug}?offer={id} opens that offer's detail dialog
+   125→  const offerParam = route.query.get("offer");
+   126→  React.useEffect(() => {
+   127→    if (!data || !offerParam) return;
+   128→    const found = data.offers.find((o) => o.id === offerParam);
+   129→    if (found) setDetailOffer(found);
+   130→  }, [data, offerParam]);
+   131→
+   132→  if (loading) return <AgencySkeleton />;
+   133→
+   134→  if (notFound) {
+   135→    return (
+   136→      <div className="mx-auto max-w-xl px-4 py-20">
+   137→        <EmptyState
+   138→          icon={Search}
+   139→          title="Agency not found"
+   140→          body="This partner may no longer be listed on MediSave. Explore other verified partners near you."
+   141→          action={<Button className="rounded-full" onClick={() => navigate("/search")}>Back to search</Button>}
+   142→        />
+   143→      </div>
+   144→    );
+   145→  }
+   146→
+   147→  if (error || !data || !agency) {
+   148→    return (
+   149→      <div className="mx-auto max-w-xl px-4 py-20">
+   150→        <ErrorState
+   151→          title="Couldn't load this agency"
+   152→          body="Please check your connection and try again."
+   153→          onRetry={() => setRetryKey((k) => k + 1)}
+   154→        />
+   155→      </div>
+   156→    );
+   157→  }
+   158→
+   159→  const open = isOpenNow(agency.hours);
+   160→  const todayLabel = todayHoursLabel(agency.hours);
+   161→  const weekSummary = hoursSummary(agency.hours);
+   162→  const waNumber = telDigits(agency.whatsapp || agency.phone);
+   163→  const mapsQuery = encodeURIComponent(
+   164→    [agency.name, agency.addressLine1, agency.addressLine2, agency.landmark, agency.locality?.name, agency.city?.name, agency.pincode]
+   165→      .filter(Boolean)
+   166→      .join(", ")
+   167→  );
+   168→
+   169→  const bestOffer = data.offers.reduce<DetailOffer | null>(
+   170→    (best, o) => (!best || o.discountPct > best.discountPct ? o : best),
+   171→    null
+   172→  );
+   173→  const cheapest = data.offers.reduce<DetailOffer | null>(
+   174→    (low, o) => (!low || o.discountedPrice < low.discountedPrice ? o : low),
+   175→    null
+   176→  );
+   177→
+   178→  const shareAgency = async () => {
+   179→    const url = typeof window !== "undefined" ? `${window.location.origin}/#/agency/${agency.slug}` : "";
+   180→    const result = await shareOrCopy(agency.name, url);
+   181→    if (result === "copied") toast.success("Link copied to clipboard");
+   182→    else if (result === "failed") toast.error("Couldn't share — please copy the URL manually");
+   183→  };
+   184→
+   185→  // Structured data: LocalBusiness + Offers
+   186→  const ld = {
+   187→    "@context": "https://schema.org",
+   188→    "@type": "LocalBusiness",
+   189→    name: agency.name,
+   190→    description: agency.about ?? undefined,
+   191→    telephone: agency.phone ?? undefined,
+   192→    address: {
+   193→      "@type": "PostalAddress",
+   194→      streetAddress: [agency.addressLine1, agency.addressLine2].filter(Boolean).join(", ") || undefined,
+   195→      addressLocality: agency.locality?.name ?? agency.city?.name,
+   196→      addressRegion: agency.city?.name,
+   197→      postalCode: agency.pincode ?? undefined,
+   198→      addressCountry: "IN",
+   199→    },
+   200→    aggregateRating:
+   201→      agency.ratingCount > 0
+   202→        ? { "@type": "AggregateRating", ratingValue: agency.ratingAvg, reviewCount: agency.ratingCount }
+   203→        : undefined,
+   204→    makesOffer: data.offers.map((o) => ({
+   205→      "@type": "Offer",
+   206→      name: o.title,
+   207→      price: (o.discountedPrice / 100).toFixed(2),
+   208→      priceCurrency: "INR",
+   209→      availability: "https://schema.org/InStock",
+   210→      url: typeof window !== "undefined" ? `${window.location.origin}/#/agency/${agency.slug}?offer=${o.id}` : undefined,
+   211→    })),
+   212→  };
+   213→
+   214→  const tabs: Array<{ key: DetailTab; label: string }> = [
+   215→    { key: "offers", label: `Offers${data.offers.length > 0 ? ` (${data.offers.length})` : ""}` },
+   216→    { key: "about", label: "About" },
+   217→    { key: "services", label: "Services" },
+   218→    { key: "reviews", label: "Reviews" },
+   219→  ];
+   220→
+   221→  return (
+   222→    <div className="mx-auto min-h-dvh w-full max-w-[480px] bg-white pb-32">
+   223→      <JsonLd data={ld} />
+   224→
+   225→      {/* ── Photo hero (S10): full-bleed cover, forest scrim, back + heart ───── */}
+   226→      <section aria-label={`${agency.name} cover`} className="relative h-72 overflow-hidden">
+   227→        <img
+   228→          src={agencyHeroFor(agency.slug, agency.category?.icon)}
+   229→          alt={`${agency.name} — ${agency.category?.name ?? "healthcare"} facility`}
+   230→          className="absolute inset-0 h-full w-full object-cover"
+   231→        />
+   232→        <div aria-hidden className="absolute inset-0 bg-gradient-to-b from-black/25 via-transparent to-[#062a1c]/70" />
+   233→        <button
+   234→          onClick={() => navigate("/search")}
+   235→          aria-label="Back to search"
+   236→          className="pressable absolute left-4 top-[max(1rem,env(safe-area-inset-top))] grid h-10 w-10 place-items-center rounded-full bg-white/95 text-ink shadow-md backdrop-blur"
+   237→        >
+   238→          <ChevronRight className="h-4.5 w-4.5 rotate-180" aria-hidden />
+   239→        </button>
+   240→        <button
+   241→          onClick={() => toggle("AGENCY", agency.id)}
+   242→          aria-label={savedIds.has(agency.id) ? "Remove from favourites" : "Save to favourites"}
+   243→          aria-pressed={savedIds.has(agency.id)}
+   244→          className="pressable absolute right-4 top-[max(1rem,env(safe-area-inset-top))] grid h-10 w-10 place-items-center rounded-full bg-white/95 shadow-md backdrop-blur"
+   245→        >
+   246→          <Heart className={cn("h-4.5 w-4.5", savedIds.has(agency.id) ? "fill-red-500 text-red-500" : "text-ink")} aria-hidden />
+   247→        </button>
+   248→      </section>
+   249→
+   250→      {/* ── White sheet (rounded-t-3xl overlapping the hero) ─────────────────── */}
+   251→      <section aria-label={`${agency.name} overview`} className="relative -mt-6 rounded-t-3xl bg-white px-5 pb-5 pt-5">
+   252→        <div className="flex flex-wrap items-start justify-between gap-2">
+   253→          <h1 className="min-w-0 text-2xl font-bold tracking-tight text-ink">{agency.name}</h1>
+   254→          {agency.verified && <VerifiedBadge verified />}
+   255→        </div>
+   256→        <p className="mt-1 line-clamp-2 text-[0.8125rem] leading-relaxed text-muted-foreground">
+   257→          {credentialsLine(agency.about, agency.category?.name ?? "Verified healthcare partner")}
+   258→        </p>
+   259→        <div className="mt-2 flex flex-wrap items-center gap-2.5">
+   260→          <RatingStars value={agency.ratingAvg} count={agency.ratingCount} size="md" />
+   261→          {open !== undefined && <HoursPill open={open} />}
+   262→          {todayLabel && <span className="text-xs text-muted-foreground">{todayLabel}</span>}
+   263→        </div>
+   264→
+   265→        {/* Stat row — Verified Partner · locality · distance (S10) */}
+   266→        <div className="mt-4 grid grid-cols-3 gap-2.5">
+   267→          <div className="rounded-2xl bg-secondary/80 px-2 py-3 text-center">
+   268→            <ShieldCheck className="mx-auto h-4 w-4 text-primary" aria-hidden />
+   269→            <p className="mt-1 text-xs font-semibold text-foreground">{agency.verified ? "Verified" : "Listed"}</p>
+   270→            <p className="text-[0.625rem] text-muted-foreground">Partner</p>
+   271→          </div>
+   272→          <div className="rounded-2xl bg-secondary/80 px-2 py-3 text-center">
+   273→            <MapPin className="mx-auto h-4 w-4 text-primary" aria-hidden />
+   274→            <p className="mt-1 line-clamp-1 text-xs font-semibold text-foreground">{agency.locality?.name ?? agency.city?.name ?? "—"}</p>
+   275→            <p className="text-[0.625rem] text-muted-foreground">{agency.city?.name ?? "Locality"}</p>
+   276→          </div>
+   277→          <div className="rounded-2xl bg-secondary/80 px-2 py-3 text-center">
+   278→            <Navigation className="mx-auto h-4 w-4 text-primary" aria-hidden />
+   279→            <p className="mt-1 text-xs font-semibold text-foreground">{localityDistance(agency.locality?.name ?? "")} km</p>
+   280→            <p className="text-[0.625rem] text-muted-foreground">Away</p>
+   281→          </div>
+   282→        </div>
+   283→
+   284→        {/* Actions + address */}
+   285→        <div className="mt-4 flex flex-wrap gap-2">
+   286→          {agency.phone && (
+   287→            <Button asChild variant="outline" className="min-h-10 flex-1 rounded-full bg-white text-xs">
+   288→              <a href={`tel:${telDigits(agency.phone)}`} className="inline-flex items-center gap-1.5">
+   289→                <Phone className="h-3.5 w-3.5 text-primary" aria-hidden /> Call
+   290→              </a>
+   291→            </Button>
+   292→          )}
+   293→          {waNumber && (
+   294→            <Button asChild variant="outline" className="min-h-10 flex-1 rounded-full bg-white text-xs">
+   295→              <a href={`https://wa.me/${waNumber}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5">
+   296→                <Phone className="h-3.5 w-3.5 text-primary" aria-hidden /> WhatsApp
+   297→              </a>
+   298→            </Button>
+   299→          )}
+   300→          <Button variant="outline" className="min-h-10 flex-1 gap-1.5 rounded-full bg-white text-xs" onClick={shareAgency}>
+   301→            <Share2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden /> Share
+   302→          </Button>
+   303→        </div>
+   304→        <div className="mt-3">
+   305→          <AddressLine
+   306→            addressLine1={[agency.addressLine1, agency.addressLine2].filter(Boolean).join(", ")}
+   307→            landmark={agency.landmark}
+   308→            city={agency.city?.name}
+   309→            locality={agency.locality?.name}
+   310→            pincode={agency.pincode}
+   311→          />
+   312→        </div>
+   313→        {weekSummary && (
+   314→          <p className="mt-2 text-[0.6875rem] leading-relaxed text-muted-foreground">
+   315→            <Clock className="mr-1 inline h-3 w-3" aria-hidden /> {weekSummary}
+   316→          </p>
+   317→        )}
+   318→      </section>
+   319→
+   320→      {/* ── Location card (pastel map + directions) ──────────────────────────── */}
+   321→      <section aria-label="Location" className="px-4 pt-2">
+   322→        <div className="relative overflow-hidden rounded-2xl border border-border">
+   323→          <img src="/images/map-city.png" alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover" />
+   324→          <div className="relative flex flex-col items-start gap-3 bg-white/85 p-4 backdrop-blur-[2px] sm:flex-row sm:items-center sm:justify-between">
+   325→            <div className="flex items-start gap-3">
+   326→              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white shadow-sm">
+   327→                <MapPin className="h-5 w-5 text-primary" aria-hidden />
+   328→              </span>
+   329→              <div>
+   330→                <p className="text-sm font-semibold text-foreground">
+   331→                  {[agency.locality?.name, agency.city?.name].filter(Boolean).join(", ")}
+   332→                </p>
+   333→                <p className="mt-0.5 text-xs text-muted-foreground">
+   334→                  Approx. {localityDistance(agency.locality?.name ?? "")} km from the city centre.
+   335→                </p>
+   336→              </div>
+   337→            </div>
+   338→            <Button asChild variant="outline" className="min-h-10 shrink-0 rounded-full bg-white">
+   339→              <a href={`https://www.google.com/maps/search/?api=1&query=${mapsQuery}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 text-sm">
+   340→                <Navigation className="h-4 w-4 text-primary" aria-hidden /> Directions
+   341→              </a>
+   342→            </Button>
+   343→          </div>
+   344→        </div>
+   345→      </section>
+   346→
+   347→      {/* ── Walk-in bill discount (premium entry card — only when enabled) ──── */}
+   348→      {agency.billDiscountPct ? (
+   349→        <section aria-label="Walk-in bill discount" className="px-4 pt-4">
+   350→          <div className="glass-card rounded-3xl p-5">
+   351→            <div className="flex items-start gap-3.5">
+   352→              <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-success-soft">
+   353→                <BadgePercent className="h-5 w-5 text-success" aria-hidden />
+   354→              </span>
+   355→              <div className="min-w-0 flex-1">
+   356→                <h2 className="text-base font-semibold tracking-tight text-foreground">Walk-in Bill Discount</h2>
+   357→                <p className="mt-1 text-[0.8125rem] leading-relaxed text-muted-foreground">
+   358→                  Flat {agency.billDiscountPct}% off on your total bill amount at {agency.name} — the same
+   359→                  predetermined discount on every visit.
+   360→                </p>
+   361→              </div>
+   362→            </div>
+   363→            <div className="mt-4 flex flex-wrap items-center gap-2.5">
+   364→              <span className="inline-flex items-center rounded-full bg-success-soft px-3 py-1 text-xs font-semibold text-success">
+   365→                Applicable on bill amount
+   366→              </span>
+   367→              <Button
+   368→                onClick={() => navigate(`/checkout/bill/${agency.slug}`)}
+   369→                className="ml-auto min-h-11 gap-1.5 rounded-full px-5 text-sm font-semibold"
+   370→              >
+   371→                Enter bill amount <ArrowRight className="h-4 w-4" aria-hidden />
+   372→              </Button>
+   373→            </div>
+   374→          </div>
+   375→        </section>
+   376→      ) : null}
+   377→
+   378→      {/* ── Tabs — green underline active state (S10) ────────────────────────── */}
+   379→      <section aria-label="Agency details" className="pt-4">
+   380→        <div role="tablist" aria-label="Agency sections" className="no-scrollbar flex overflow-x-auto border-b border-border px-5">
+   381→          {tabs.map((t) => {
+   382→            const selected = tab === t.key;
+   383→            return (
+   384→              <button
+   385→                key={t.key}
+   386→                role="tab"
+   387→                aria-selected={selected}
+   388→                onClick={() => setTab(t.key)}
+   389→                className={cn(
+   390→                  "relative min-h-11 shrink-0 px-3.5 text-[0.8125rem] font-semibold transition",
+   391→                  selected ? "text-primary" : "text-muted-foreground hover:text-foreground"
+   392→                )}
+   393→              >
+   394→                {t.label}
+   395→                {selected && <span aria-hidden className="absolute inset-x-2.5 -bottom-px h-0.5 rounded-full bg-primary" />}
+   396→              </button>
+   397→            );
+   398→          })}
+   399→        </div>
+   400→
+   401→        <div className="px-4 pt-4">
+   402→          {/* ── Offers tab ─────────────────────────────────────────────────── */}
+   403→          {tab === "offers" && (
+   404→            <div role="tabpanel" aria-label="Offers">
+   405→              {data.offers.length === 0 ? (
+   406→                <EmptyState
+   407→                  icon={BadgePercent}
+   408→                  title="No live offers right now"
+   409→                  body="This partner hasn't published any active offers. Check back soon or call them directly."
+   410→                />
+   411→              ) : (
+   412→                <div className="space-y-3">
+   413→                  {data.offers.map((offer) => (
+   414→                    <OfferRow
+   415→                      key={offer.id}
+   416→                      offer={offer}
+   417→                      onView={() => setDetailOffer(offer)}
+   418→                    />
+   419→                  ))}
+   420→                </div>
+   421→              )}
+   422→            </div>
+   423→          )}
+   424→
+   425→          {/* ── About tab (includes booking terms) ─────────────────────────── */}
+   426→          {tab === "about" && (
+   427→            <div role="tabpanel" aria-label="About" className="space-y-3">
+   428→              <div className="card-soft space-y-4 p-5">
+   429→                <div>
+   430→                  <h3 className="text-xs font-bold uppercase tracking-wide text-muted-foreground">About</h3>
+   431→                  <p className="mt-2 text-sm leading-relaxed text-foreground">
+   432→                    {agency.about ?? "This partner hasn't added a description yet."}
+   433→                  </p>
+   434→                </div>
+   435→                <Separator />
+   436→                <div>
+   437→                  <h3 className="text-xs font-bold uppercase tracking-wide text-muted-foreground">Contact &amp; registration</h3>
+   438→                  <ul className="mt-2 space-y-2.5 text-sm">
+   439→                    {agency.phone && (
+   440→                      <li className="flex items-center gap-2.5">
+   441→                        <Phone className="h-4 w-4 shrink-0 text-primary" aria-hidden />
+   442→                        <a href={`tel:${telDigits(agency.phone)}`} className="text-foreground hover:text-primary hover:underline">{agency.phone}</a>
+   443→                      </li>
+   444→                    )}
+   445→                    {agency.email && (
+   446→                      <li className="flex items-center gap-2.5">
+   447→                        <Mail className="h-4 w-4 shrink-0 text-primary" aria-hidden />
+   448→                        <a href={`mailto:${agency.email}`} className="break-all text-foreground hover:text-primary hover:underline">{agency.email}</a>
+   449→                      </li>
+   450→                    )}
+   451→                    {agency.website && (
+   452→                      <li className="flex items-center gap-2.5">
+   453→                        <Globe className="h-4 w-4 shrink-0 text-primary" aria-hidden />
+   454→                        <a href={agency.website} target="_blank" rel="noreferrer" className="break-all text-foreground hover:text-primary hover:underline">
+   455→                          {agency.website.replace(/^https?:\/\//, "")}
+   456→                        </a>
+   457→                      </li>
+   458→                    )}
+   459→                    {agency.legalName && (
+   460→                      <li className="flex items-center gap-2.5">
+   461→                        <Building2 className="h-4 w-4 shrink-0 text-primary" aria-hidden />
+   462→                        <span className="text-muted-foreground">Registered as <span className="font-medium text-foreground">{agency.legalName}</span></span>
+   463→                      </li>
+   464→                    )}
+   465→                  </ul>
+   466→                </div>
+   467→              </div>
+   468→
+   469→              <div className="card-soft p-5">
+   470→                <h3 className="text-xs font-bold uppercase tracking-wide text-muted-foreground">Booking &amp; offer terms</h3>
+   471→                <ul className="mt-3 space-y-2.5">
+   472→                  {Array.from(new Set([...data.offers.flatMap((o) => o.terms ?? []), ...GENERIC_TERMS])).map((t, i) => (
+   473→                    <li key={i} className="flex items-start gap-2.5 text-xs leading-relaxed text-muted-foreground">
+   474→                      <FileText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary/70" aria-hidden />
+   475→                      {t}
+   476→                    </li>
+   477→                  ))}
+   478→                </ul>
+   479→                <p className="mt-4 flex items-start gap-2 rounded-xl bg-secondary/70 px-3.5 py-3 text-xs leading-relaxed text-muted-foreground">
+   480→                  <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+   481→                  <span>
+   482→                    Read our full{" "}
+   483→                    <button onClick={() => navigate("/legal/terms")} className="font-semibold text-primary hover:underline">Terms of Use</button>
+   484→                    {" "}and{" "}
+   485→                    <button onClick={() => navigate("/legal/disclaimer")} className="font-semibold text-primary hover:underline">medical disclaimer</button>.
+   486→                  </span>
+   487→                </p>
+   488→              </div>
+   489→            </div>
+   490→          )}
+   491→
+   492→          {/* ── Services tab ───────────────────────────────────────────────── */}
+   493→          {tab === "services" && (
+   494→            <div role="tabpanel" aria-label="Services">
+   495→              {data.services.length === 0 ? (
+   496→                <EmptyState
+   497→                  icon={Layers}
+   498→                  title="No services listed"
+   499→                  body="This partner hasn't added a service list yet — see the Offers tab for discounted packages."
+   500→                />
+   501→              ) : (
+   502→                <div className="card-soft divide-y divide-border/70 overflow-hidden">
+   503→                  {data.services.map((s) => (
+   504→                    <div key={s.id} className="flex items-start justify-between gap-4 p-4">
+   505→                      <div className="min-w-0">
+   506→                        <p className="text-sm font-semibold text-foreground">{s.name}</p>
+   507→                        {s.description && <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{s.description}</p>}
+   508→                        {s.durationMin ? (
+   509→                          <span className="mt-2 inline-flex items-center gap-1 rounded-md bg-secondary px-2 py-0.5 text-xs font-medium text-muted-foreground">
+   510→                            <Clock className="h-3 w-3" aria-hidden /> {s.durationMin} min
+   511→                          </span>
+   512→                        ) : null}
+   513→                      </div>
+   514→                      <p className="shrink-0 text-sm font-bold text-ink">
+   515→                        {formatINR(s.priceFrom)}
+   516→                        <span className="block text-right text-xs font-normal text-muted-foreground">starting from</span>
+   517→                      </p>
+   518→                    </div>
+   519→                  ))}
+   520→                </div>
+   521→              )}
+   522→            </div>
+   523→          )}
+   524→
+   525→          {/* ── Reviews tab ────────────────────────────────────────────────── */}
+   526→          {tab === "reviews" && (
+   527→            <div role="tabpanel" aria-label="Reviews" className="space-y-3">
+   528→              {data.reviews.length === 0 ? (
+   529→                <EmptyState
+   530→                  icon={BadgeCheck}
+   531→                  title="No reviews yet"
+   532→                  body="Reviews on MediSave come only from customers with a redeemed booking at this agency."
+   533→                />
+   534→              ) : (
+   535→                <>
+   536→                  <div className="card-soft flex items-center gap-5 p-5">
+   537→                    <div className="text-center">
+   538→                      <p className="text-4xl font-bold text-ink">{agency.ratingAvg > 0 ? agency.ratingAvg.toFixed(1) : "—"}</p>
+   539→                      <RatingStars value={agency.ratingAvg} />
+   540→                    </div>
+   541→                    <Separator orientation="vertical" className="hidden h-12 sm:block" />
+   542→                    <div>
+   543→                      <p className="text-sm font-semibold text-foreground">{agency.ratingCount} verified review{agency.ratingCount === 1 ? "" : "s"}</p>
+   544→                      <p className="mt-0.5 text-xs text-muted-foreground">Only customers with a redeemed booking can review.</p>
+   545→                    </div>
+   546→                  </div>
+   547→                  {data.reviews.map((r) => (
+   548→                    <article key={r.id} className="card-soft p-4">
+   549→                      <div className="flex flex-wrap items-center justify-between gap-2">
+   550→                        <p className="text-sm font-semibold text-foreground">{r.customerName}</p>
+   551→                        <time className="text-xs text-muted-foreground" dateTime={r.createdAt}>
+   552→                          {new Date(r.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}
+   553→                        </time>
+   554→                      </div>
+   555→                      <div className="mt-1.5" aria-label={`Rated ${r.rating} out of 5`}>
+   556→                        <Stars value={r.rating} />
+   557→                      </div>
+   558→                      {r.title && <p className="mt-2 text-sm font-medium text-foreground">{r.title}</p>}
+   559→                      {r.comment && <p className="mt-1 text-sm leading-relaxed text-muted-foreground">{r.comment}</p>}
+   560→                    </article>
+   561→                  ))}
+   562→                </>
+   563→              )}
+   564→            </div>
+   565→          )}
+   566→        </div>
+   567→      </section>
+   568→
+   569→      {/* ── Similar partners ────────────────────────────────────────────────── */}
+   570→      {data.similar.length > 0 && (
+   571→        <section aria-label="Similar partners" className="px-4 pt-8">
+   572→          <h2 className="text-lg font-bold tracking-tight text-ink">Similar partners</h2>
+   573→          <p className="mt-0.5 text-xs text-muted-foreground">
+   574→            More verified {agency.category?.name?.toLowerCase() ?? "healthcare"} options to compare
+   575→          </p>
+   576→          <div className="mt-3 space-y-3">
+   577→            {data.similar.slice(0, 4).map((a) => (
+   578→              <AgencyCard key={a.id} agency={a} onSaveToggle={toggle} saved={savedIds.has(a.id)} />
+   579→            ))}
+   580→          </div>
+   581→        </section>
+   582→      )}
+   583→
+   584→      {/* ── Offer detail dialog ──────────────────────────────────────────────── */}
+   585→      <Dialog open={detailOffer !== null} onOpenChange={(o) => !o && setDetailOffer(null)}>
+   586→        <DialogContent className="flex max-h-[92vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
+   587→          {detailOffer && (
+   588→            <>
+   589→              <DialogHeader className="border-b border-border px-5 py-4">
+   590→                <div className="flex items-start justify-between gap-3">
+   591→                  <div className="min-w-0">
+   592→                    <DialogTitle className="text-left text-base leading-snug">{detailOffer.title}</DialogTitle>
+   593→                    <DialogDescription className="mt-1 text-left text-xs text-muted-foreground">
+   594→                      at {agency.name}
+   595→                    </DialogDescription>
+   596→                  </div>
+   597→                  <DiscountBadge pct={detailOffer.discountPct} />
+   598→                </div>
+   599→              </DialogHeader>
+   600→
+   601→              <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4 scrollbar-thin">
+   602→                {detailOffer.description && (
+   603→                  <p className="text-sm leading-relaxed text-muted-foreground">{detailOffer.description}</p>
+   604→                )}
+   605→
+   606→                <div className="flex flex-wrap items-baseline gap-2">
+   607→                  <span className="text-2xl font-bold text-ink">{formatINR(detailOffer.discountedPrice)}</span>
+   608→                  <span className="text-sm text-muted-foreground line-through">{formatINR(detailOffer.originalPrice)}</span>
+   609→                  <span className="text-xs font-semibold text-primary">Save {formatINR(detailOffer.originalPrice - detailOffer.discountedPrice)}</span>
+   610→                </div>
+   611→
+   612→                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+   613→                  <span className={cn("inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium", expiryText(detailOffer.expiresAt, detailOffer.isLimitedTime).soon ? "bg-amber-50 text-amber-700" : "bg-secondary text-muted-foreground")}>
+   614→                    <CalendarDays className="h-3.5 w-3.5" aria-hidden />
+   615→                    {expiryText(detailOffer.expiresAt, detailOffer.isLimitedTime).label}
+   616→                  </span>
+   617→                  {detailOffer.dailyCap ? (
+   618→                    <span className="inline-flex items-center gap-1 rounded-md bg-secondary px-2 py-1">
+   619→                      Max {detailOffer.dailyCap} redemptions/day
+   620→                    </span>
+   621→                  ) : null}
+   622→                  {detailOffer.combinable ? (
+   623→                    <span className="inline-flex items-center gap-1 rounded-md bg-accent px-2 py-1 font-medium text-primary">
+   624→                      Combinable with other offers
+   625→                    </span>
+   626→                  ) : null}
+   627→                </div>
+   628→
+   629→                <div>
+   630→                  <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">Payment options</p>
+   631→                  <PayLabels payRoute={detailOffer.payRoute} className="mt-2" />
+   632→                  <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+   633→                    Pay online securely through MediSave, or reserve now and pay the agency directly when you visit.
+   634→                  </p>
+   635→                </div>
+   636→
+   637→                {(detailOffer.inclusions?.length ?? 0) > 0 && (
+   638→                  <div>
+   639→                    <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">What's included</p>
+   640→                    <ul className="mt-2 space-y-1.5">
+   641→                      {detailOffer.inclusions!.map((inc, i) => (
+   642→                        <li key={i} className="flex items-start gap-2 text-sm text-foreground">
+   643→                          <Check className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden /> {inc}
+   644→                        </li>
+   645→                      ))}
+   646→                    </ul>
+   647→                  </div>
+   648→                )}
+   649→
+   650→                {(detailOffer.exclusions?.length ?? 0) > 0 && (
+   651→                  <div>
+   652→                    <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">Not included</p>
+   653→                    <ul className="mt-2 space-y-1.5">
+   654→                      {detailOffer.exclusions!.map((exc, i) => (
+   655→                        <li key={i} className="flex items-start gap-2 text-sm text-muted-foreground">
+   656→                          <X className="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden /> {exc}
+   657→                        </li>
+   658→                      ))}
+   659→                    </ul>
+   660→                  </div>
+   661→                )}
+   662→
+   663→                {(detailOffer.terms?.length ?? 0) > 0 && (
+   664→                  <div>
+   665→                    <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">Terms</p>
+   666→                    <ul className="mt-2 space-y-1.5">
+   667→                      {detailOffer.terms!.map((t, i) => (
+   668→                        <li key={i} className="flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
+   669→                          <FileText className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden /> {t}
+   670→                        </li>
+   671→                      ))}
+   672→                    </ul>
+   673→                  </div>
+   674→                )}
+   675→
+   676→                {(detailOffer.blackoutDates?.length ?? 0) > 0 && (
+   677→                  <p className="rounded-xl bg-amber-50 px-3.5 py-3 text-xs leading-relaxed text-amber-800">
+   678→                    <strong>Blackout dates:</strong> {detailOffer.blackoutDates!.join(", ")}
+   679→                  </p>
+   680→                )}
+   681→              </div>
+   682→
+   683→              <div className="border-t border-border bg-white px-5 py-3.5">
+   684→                <Button
+   685→                  size="lg"
+   686→                  className="min-h-12 w-full rounded-full text-base"
+   687→                  onClick={() => navigate(`/checkout/${detailOffer.id}`)}
+   688→                >
+   689→                  Book now <ChevronRight className="h-4 w-4" aria-hidden />
+   690→                </Button>
+   691→              </div>
+   692→            </>
+   693→          )}
+   694→        </DialogContent>
+   695→      </Dialog>
+   696→
+   697→      {/* ── Sticky bottom Book CTA (S10) — above the tab bar ─────────────────── */}
+   698→      {cheapest && (
+   699→        <div
+   700→          className="fixed inset-x-0 z-30 border-t border-border bg-white/95 backdrop-blur"
+   701→          style={{ bottom: "calc(3.5rem + env(safe-area-inset-bottom))" }}
+   702→        >
+   703→          <div className="mx-auto flex w-full max-w-[480px] items-center justify-between gap-3 px-4 py-2.5">
+   704→            <Button
+   705→              className="min-h-11 flex-1 rounded-full text-sm font-semibold"
+   706→              onClick={() => navigate(`/checkout/${cheapest.id}`)}
+   707→            >
+   708→              Book Offer Now
+   709→            </Button>
+   710→            <div className="flex shrink-0 flex-col items-end">
+   711→              <p className="text-sm font-bold text-ink">
+   712→                from {formatINR(cheapest.discountedPrice)}
+   713→              </p>
+   714→              {bestOffer && bestOffer.discountPct > 0 && (
+   715→                <DiscountBadge pct={bestOffer.discountPct} className="!px-1.5 !py-0 !text-[0.625rem]" />
+   716→              )}
+   717→            </div>
+   718→          </div>
+   719→        </div>
+   720→      )}
+   721→    </div>
+   722→  );
+   723→}
+   724→
+   725→// ─── Sub-components ───────────────────────────────────────────────────────────
+   726→
+   727→function Stars({ value }: { value: number }) {
+   728→  return (
+   729→    <span className="inline-flex items-center gap-0.5">
+   730→      {Array.from({ length: 5 }).map((_, i) => (
+   731→        <svg key={i} viewBox="0 0 24 24" aria-hidden className={cn("h-3.5 w-3.5", i < value ? "fill-current text-rating" : "fill-muted text-muted-foreground/20")}>
+   732→          <path d="M12 2l2.9 6.3 6.9.8-5.1 4.7 1.4 6.8L12 17.2 5.9 20.6l1.4-6.8L2.2 9.1l6.9-.8L12 2z" />
+   733→        </svg>
+   734→      ))}
+   735→    </span>
+   736→  );
+   737→}
+   738→
+   739→function OfferRow({ offer, onView }: { offer: DetailOffer; onView: () => void }) {
+   740→  const expiry = expiryText(offer.expiresAt, offer.isLimitedTime);
+   741→  return (
+   742→    <article className="card-soft p-4 transition hover:shadow-md">
+   743→      <div className="flex flex-wrap items-start justify-between gap-2">
+   744→        <h3 className="text-sm font-semibold leading-snug text-ink sm:text-base">{offer.title}</h3>
+   745→        <DiscountBadge pct={offer.discountPct} />
+   746→      </div>
+   747→      {offer.description && (
+   748→        <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-muted-foreground sm:text-sm">{offer.description}</p>
+   749→      )}
+   750→
+   751→      <div className="mt-3 flex flex-wrap items-baseline gap-2">
+   752→        <span className="text-lg font-bold text-ink">{formatINR(offer.discountedPrice)}</span>
+   753→        <span className="text-sm text-muted-foreground line-through">{formatINR(offer.originalPrice)}</span>
+   754→      </div>
+   755→
+   756→      <div className="mt-3 flex flex-wrap items-center gap-2">
+   757→        <PayLabels payRoute={offer.payRoute} />
+   758→        <span className={cn("inline-flex items-center gap-1 text-xs font-medium", expiry.soon ? "text-amber-600" : "text-muted-foreground")}>
+   759→          <CalendarDays className="h-3 w-3" aria-hidden /> {expiry.label}
+   760→        </span>
+   761→        {offer.dailyCap ? (
+   762→          <span className="inline-flex items-center gap-1 rounded-md bg-secondary px-1.5 py-0.5 text-xs text-muted-foreground">
+   763→            Max {offer.dailyCap} redemptions/day
+   764→          </span>
+   765→        ) : null}
+   766→      </div>
+   767→
+   768→      <div className="mt-4 flex gap-2.5">
+   769→        <Button variant="outline" className="min-h-11 flex-1 rounded-full bg-white text-sm" onClick={onView}>
+   770→          View details
+   771→        </Button>
+   772→        <Button className="min-h-11 flex-1 rounded-full text-sm" onClick={() => navigate(`/checkout/${offer.id}`)}>
+   773→          Book now
+   774→        </Button>
+   775→      </div>
+   776→    </article>
+   777→  );
+   778→}
+   779→
+   780→function AgencySkeleton() {
+   781→  return (
+   782→    <div className="mx-auto w-full max-w-[480px]">
+   783→      <Skeleton className="h-72 w-full rounded-none" />
+   784→      <div className="relative -mt-6 rounded-t-3xl bg-white px-5 pt-5">
+   785→        <Skeleton className="h-7 w-2/3" />
+   786→        <Skeleton className="mt-3 h-4 w-full" />
+   787→        <Skeleton className="mt-2 h-4 w-1/2" />
+   788→        <div className="mt-4 grid grid-cols-3 gap-2.5">
+   789→          <Skeleton className="h-20 rounded-2xl" />
+   790→          <Skeleton className="h-20 rounded-2xl" />
+   791→          <Skeleton className="h-20 rounded-2xl" />
+   792→        </div>
+   793→      </div>
+   794→      <div className="mt-6 space-y-4 px-4">
+   795→        {Array.from({ length: 3 }).map((_, i) => <CardSkeleton key={i} />)}
+   796→      </div>
+   797→    </div>
+   798→  );
+   799→}
+   800→

@@ -1,0 +1,783 @@
+     1→     1→"use client";
+     2→     2→
+     3→     3→import * as React from "react";
+     4→     4→import { SlidersHorizontal, Search, MapPin, IndianRupee, Star, Wallet, BadgeCheck, Map as MapIcon, List as ListIcon, Navigation } from "lucide-react";
+     5→     5→import { useApp } from "@/lib/client/store";
+     6→     6→import { useHashRoute, navigate } from "@/lib/client/router";
+     7→     7→import { api } from "@/lib/client/api";
+     8→     8→import { cn } from "@/lib/utils";
+     9→     9→import { formatINR, toPaise } from "@/lib/money";
+    10→    10→import { localityDistance, localityPin, coverFor } from "@/lib/imagery";
+    11→    11→import { EmptyState, ErrorState, CardSkeleton, CategoryIcon } from "@/components/shared/bits";
+    12→    12→import { OfferCard, AgencyCard, useSaved, type OfferCardData, type AgencyCardData } from "@/components/shared/cards";
+    13→    13→import { Button } from "@/components/ui/button";
+    14→    14→import { Input } from "@/components/ui/input";
+    15→    15→import { Badge } from "@/components/ui/badge";
+    16→    16→import { Switch } from "@/components/ui/switch";
+    17→    17→import { Slider } from "@/components/ui/slider";
+    18→    18→import { Label } from "@/components/ui/label";
+    19→    19→import { Skeleton } from "@/components/ui/skeleton";
+    20→    20→import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+    21→    21→import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+    22→    22→import {
+    23→    23→  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+    24→    24→} from "@/components/ui/select";
+    25→    25→import { useDocTitle } from "./helpers";
+    26→    26→
+    27→    27→// ─── SearchPage — deep-linkable filterable search ────────────────────────────
+    28→    28→
+    29→    29→const SORTS = ["recommended", "discount", "price_asc", "price_desc", "rating", "nearest"] as const;
+    30→    30→type SortKey = (typeof SORTS)[number];
+    31→    31→
+    32→    32→const SORT_LABELS: Record<SortKey, string> = {
+    33→    33→  recommended: "Recommended",
+    34→    34→  discount: "Highest discount",
+    35→    35→  price_asc: "Lowest price",
+    36→    36→  price_desc: "Highest price",
+    37→    37→  rating: "Highest rated",
+    38→    38→  nearest: "Nearest to me",
+    39→    39→};
+    40→    40→
+    41→    41→interface Filters {
+    42→    42→  q: string;
+    43→    43→  category: string;
+    44→    44→  city: string; // slug, "" = all cities
+    45→    45→  locality: string; // locality id
+    46→    46→  minDiscount: number; // 0–60 (%)
+    47→    47→  minPrice: number; // rupees, 0 = any
+    48→    48→  maxPrice: number; // rupees, 0 = any
+    49→    49→  minRating: number; // 0 | 3.5 | 4 | 4.5
+    50→    50→  maxKm: number; // demo distance filter (client-side, computed from locality)
+    51→    51→  payAtAgency: boolean;
+    52→    52→  verified: boolean;
+    53→    53→  sort: SortKey;
+    54→    54→}
+    55→    55→
+    56→    56→const DEFAULT_FILTERS: Filters = {
+    57→    57→  q: "", category: "", city: "", locality: "",
+    58→    58→  minDiscount: 0, minPrice: 0, maxPrice: 0, minRating: 0, maxKm: 0,
+    59→    59→  payAtAgency: false, verified: false, sort: "recommended",
+    60→    60→};
+    61→    61→
+    62→    62→function parseFilters(sp: URLSearchParams): Filters {
+    63→    63→  const sortRaw = sp.get("sort") as SortKey | null;
+    64→    64→  return {
+    65→    65→    q: sp.get("q") ?? "",
+    66→    66→    category: sp.get("category") ?? "",
+    67→    67→    city: sp.get("city") ?? "",
+    68→    68→    locality: sp.get("locality") ?? "",
+    69→    69→    minDiscount: Math.min(60, Math.max(0, Number(sp.get("minDiscount")) || 0)),
+    70→    70→    minPrice: Math.max(0, Number(sp.get("minPrice")) || 0),
+    71→    71→    maxPrice: Math.max(0, Number(sp.get("maxPrice")) || 0),
+    72→    72→    minRating: Number(sp.get("minRating")) || 0,
+    73→    73→    maxKm: Math.min(12, Math.max(0, Number(sp.get("maxKm")) || 0)),
+    74→    74→    payAtAgency: sp.get("payAtAgency") === "1",
+    75→    75→    verified: sp.get("verified") === "1",
+    76→    76→    sort: sortRaw && SORTS.includes(sortRaw) ? sortRaw : "recommended",
+    77→    77→  };
+    78→    78→}
+    79→    79→
+    80→    80→function filtersToQuery(f: Filters): string {
+    81→    81→  const p = new URLSearchParams();
+    82→    82→  if (f.q.trim()) p.set("q", f.q.trim());
+    83→    83→  if (f.category) p.set("category", f.category);
+    84→    84→  if (f.city) p.set("city", f.city);
+    85→    85→  if (f.locality) p.set("locality", f.locality);
+    86→    86→  if (f.minDiscount > 0) p.set("minDiscount", String(f.minDiscount));
+    87→    87→  if (f.minPrice > 0) p.set("minPrice", String(f.minPrice));
+    88→    88→  if (f.maxPrice > 0) p.set("maxPrice", String(f.maxPrice));
+    89→    89→  if (f.minRating > 0) p.set("minRating", String(f.minRating));
+    90→    90→  if (f.maxKm > 0) p.set("maxKm", String(f.maxKm));
+    91→    91→  if (f.payAtAgency) p.set("payAtAgency", "1");
+    92→    92→  if (f.verified) p.set("verified", "1");
+    93→    93→  if (f.sort !== "recommended") p.set("sort", f.sort);
+    94→    94→  return p.toString();
+    95→    95→}
+    96→    96→
+    97→    97→interface SearchResponse {
+    98→    98→  agencies: AgencyCardData[];
+    99→    99→  offers: OfferCardData[];
+   100→   100→  counts: { agencies: number; offers: number; offset?: number; returnedOffers?: number };
+   101→   101→}
+   102→   102→
+   103→   103→const PAGE_SIZE = 12;
+   104→   104→
+   105→   105→const PRICE_STEPS = [100, 250, 500, 1000, 2500, 5000, 10000];
+   106→   106→
+   107→   107→export default function SearchPage() {
+   108→   108→  const { boot, ready, city, setCity } = useApp();
+   109→   109→  const route = useHashRoute();
+   110→   110→  const { savedIds, toggle } = useSaved();
+   111→   111→
+   112→   112→  const [filters, setFilters] = React.useState<Filters>(() => parseFilters(route.query));
+   113→   113→  const [qInput, setQInput] = React.useState(filters.q);
+   114→   114→  const [tab, setTab] = React.useState<"offers" | "agencies">("offers");
+   115→   115→  const [data, setData] = React.useState<SearchResponse | null>(null);
+   116→   116→  const [loading, setLoading] = React.useState(true);
+   117→   117→  const [error, setError] = React.useState(false);
+   118→   118→  const [retryKey, setRetryKey] = React.useState(0);
+   119→   119→  const [pages, setPages] = React.useState(1);
+   120→   120→  const [loadingMore, setLoadingMore] = React.useState(false);
+   121→   121→  const [view, setView] = React.useState<"list" | "map">("list");
+   122→   122→  const [filtersOpen, setFiltersOpen] = React.useState(false);
+   123→   123→
+   124→   124→  const pushedRef = React.useRef<string | null>(null);
+   125→   125→  const cityAppliedRef = React.useRef(false);
+   126→   126→  const filterKey = filtersToQuery(filters);
+   127→   127→  const queryKey = route.query.toString();
+   128→   128→
+   129→   129→  const update = React.useCallback((patch: Partial<Filters>) => {
+   130→   130→    setFilters((f) => ({ ...f, ...patch }));
+   131→   131→  }, []);
+   132→   132→
+   133→   133→  // ── Route → state (browser back/forward, links from other pages) ──────────
+   134→   134→  React.useEffect(() => {
+   135→   135→    if (queryKey === pushedRef.current) return;
+   136→   136→    const parsed = parseFilters(route.query);
+   137→   137→    setFilters(parsed);
+   138→   138→    setQInput(parsed.q);
+   139→   139→  }, [queryKey]);
+   140→   140→
+   141→   141→  // ── Apply the globally selected city once (when URL has no city param) ────
+   142→   142→  React.useEffect(() => {
+   143→   143→    if (cityAppliedRef.current || !ready) return;
+   144→   144→    cityAppliedRef.current = true;
+   145→   145→    if (route.query.get("city")) return; // URL wins over global city
+   146→   146→    if (city !== "all") update({ city });
+   147→   147→  }, [ready]);
+   148→   148→
+   149→   149→  // ── State → route (deep-linkable, replace so history isn't spammed) ───────
+   150→   150→  React.useEffect(() => {
+   151→   151→    if (filterKey === queryKey) return;
+   152→   152→    pushedRef.current = filterKey;
+   153→   153→    navigate(`/search${filterKey ? `?${filterKey}` : ""}`, { replace: true });
+   154→   154→  }, [filterKey, queryKey]);
+   155→   155→
+   156→   156→  // New filters reset pagination
+   157→   157→  React.useEffect(() => {
+   158→   158→    setPages(1);
+   159→   159→  }, [filterKey]);
+   160→   160→
+   161→   161→  // ── Debounced search text (300ms) ──────────────────────────────────────────
+   162→   162→  React.useEffect(() => {
+   163→   163→    const t = setTimeout(() => {
+   164→   164→      setFilters((f) => (f.q === qInput ? f : { ...f, q: qInput }));
+   165→   165→    }, 300);
+   166→   166→    return () => clearTimeout(t);
+   167→   167→  }, [qInput]);
+   168→   168→
+   169→   169→  // ── Fetch (debounced 250ms so slider drags don't spam requests) ───────────
+   170→   170→  React.useEffect(() => {
+   171→   171→    const t = setTimeout(async () => {
+   172→   172→      setLoading(true);
+   173→   173→      setError(false);
+   174→   174→      try {
+   175→   175→        const params = new URLSearchParams(filterKey);
+   176→   176→        params.set("limit", String(PAGE_SIZE));
+   177→   177→        params.set("offset", String((pages - 1) * PAGE_SIZE));
+   178→   178→        const res = await api.get<SearchResponse>(`/api/public/search?${params.toString()}`);
+   179→   179→        if (pages > 1) {
+   180→   180→          // "Load more" — append the next page to the existing offers
+   181→   181→          setData((prev) => (prev ? { ...res, offers: [...prev.offers, ...res.offers] } : res));
+   182→   182→        } else {
+   183→   183→          setData(res);
+   184→   184→        }
+   185→   185→      } catch {
+   186→   186→        if (pages === 1) setError(true);
+   187→   187→      } finally {
+   188→   188→        setLoading(false);
+   189→   189→        setLoadingMore(false);
+   190→   190→      }
+   191→   191→    }, 250);
+   192→   192→    return () => clearTimeout(t);
+   193→   193→  }, [filterKey, retryKey, pages]);
+   194→   194→
+   195→   195→  const loadMore = () => {
+   196→   196→    setLoadingMore(true);
+   197→   197→    setPages((p) => p + 1);
+   198→   198→  };
+   199→   199→
+   200→   200→  useDocTitle(
+   201→   201→    filters.q.trim()
+   202→   202→      ? `“${filters.q.trim()}” — healthcare offers | MediSave`
+   203→   203→      : "Search verified healthcare offers | MediSave"
+   204→   204→  );
+   205→   205→
+   206→   206→  const categories = boot?.categories ?? [];
+   207→   207→  const cities = boot?.cities ?? [];
+   208→   208→  const activeCity = cities.find((c) => c.slug === filters.city);
+   209→   209→  const localities = activeCity?.localities ?? [];
+   210→   210→
+   211→   211→  const activeCount = React.useMemo(() => {
+   212→   212→    const f = filters;
+   213→   213→    return [
+   214→   214→      f.q.trim(), f.category, f.city, f.locality,
+   215→   215→      f.minDiscount > 0 ? "1" : "", f.minPrice > 0 ? "1" : "", f.maxPrice > 0 ? "1" : "",
+   216→   216→      f.minRating > 0 ? "1" : "", f.maxKm > 0 ? "1" : "", f.payAtAgency ? "1" : "", f.verified ? "1" : "",
+   217→   217→    ].filter(Boolean).length;
+   218→   218→  }, [filters]);
+   219→   219→
+   220→   220→  const clearAll = () => {
+   221→   221→    setFilters((f) => ({ ...DEFAULT_FILTERS, sort: f.sort }));
+   222→   222→    setQInput("");
+   223→   223→  };
+   224→   224→
+   225→   225→  const changeCity = (slug: string) => {
+   226→   226→    update({ city: slug === "all" ? "" : slug, locality: "" });
+   227→   227→    setCity(slug);
+   228→   228→  };
+   229→   229→
+   230→   230→  // Client-side re-sorting + demo distance filtering (locality-derived km)
+   231→   231→  const cityName = cities.find((c) => c.slug === filters.city)?.name;
+   232→   232→  const withinKm = (locName: string | null | undefined) =>
+   233→   233→    !filters.maxKm || (locName ? localityDistance(locName) <= filters.maxKm : false);
+   234→   234→  const offers = React.useMemo(() => {
+   235→   235→    let list = (data?.offers ?? []).filter((o) => withinKm(o.agency?.locality?.name));
+   236→   236→    list = [...list];
+   237→   237→    if (filters.sort === "rating") {
+   238→   238→      list.sort((a, b) => (b.agency?.ratingAvg ?? 0) - (a.agency?.ratingAvg ?? 0));
+   239→   239→    } else if (filters.sort === "nearest") {
+   240→   240→      const d = (o: OfferCardData) => localityDistance(o.agency?.locality?.name ?? "");
+   241→   241→      list.sort((a, b) => d(a) - d(b));
+   242→   242→    }
+   243→   243→    return list;
+   244→   244→  }, [data, filters.sort, filters.maxKm]);
+   245→   245→
+   246→   246→  const agencies = React.useMemo(() => {
+   247→   247→    let list = (data?.agencies ?? []).filter((a) => withinKm(a.locality?.name));
+   248→   248→    if (filters.sort === "nearest") {
+   249→   249→      const d = (a: AgencyCardData) => localityDistance(a.locality?.name ?? "");
+   250→   250→      list = [...list].sort((a, b) => d(a) - d(b));
+   251→   251→    }
+   252→   252→    return list;
+   253→   253→  }, [data, filters.sort, filters.maxKm]);
+   254→   254→  const counts = data?.counts ?? { agencies: 0, offers: 0 };
+   255→   255→  const offersShown = offers.length;
+   256→   256→  const hasMore = offersShown < counts.offers;
+   257→   257→
+   258→   258→  const filterPanel = (
+   259→   259→    <FilterPanel
+   260→   260→      filters={filters}
+   261→   261→      update={update}
+   262→   262→      qValue={qInput}
+   263→   263→      onQChange={setQInput}
+   264→   264→      categories={categories}
+   265→   265→      cities={cities}
+   266→   266→      localities={localities}
+   267→   267→      onCityChange={changeCity}
+   268→   268→      onClear={clearAll}
+   269→   269→      loadingBoot={!ready}
+   270→   270→      onApply={() => setFiltersOpen(false)}
+   271→   271→    />
+   272→   272→  );
+   273→   273→
+   274→   274→  return (
+   275→   275→    <div className="mx-auto max-w-6xl px-4 py-6 sm:py-8">
+   276→   276→      {/* Screen-reader result announcements (Finding 4) */}
+   277→   277→      <p role="status" aria-live="polite" className="sr-only">
+   278→   278→        {loading
+   279→   279→          ? "Loading results"
+   280→   280→          : error
+   281→   281→            ? "Could not load results"
+   282→   282→            : `${counts.offers} offers and ${counts.agencies} verified partners found`}
+   283→   283→      </p>
+   284→   284→      {/* Header: title, filters trigger (mobile), sort */}
+   285→   285→      <div className="flex flex-wrap items-center gap-3">
+   286→   286→        <div className="min-w-0 flex-1">
+   287→   287→          <h1 className="navy-heading text-xl sm:text-2xl">
+   288→   288→            {filters.q.trim() ? <>Results for “{filters.q.trim()}”</> : "Search healthcare offers"}
+   289→   289→          </h1>
+   290→   290→          {!loading && !error && (
+   291→   291→            <p className="mt-0.5 text-xs text-muted-foreground sm:text-sm">
+   292→   292→              {counts.offers} offers · {counts.agencies} verified partners
+   293→   293→              {offersShown > 0 && offersShown < counts.offers ? ` · showing ${offersShown}` : ""}
+   294→   294→            </p>
+   295→   295→          )}
+   296→   296→        </div>
+   297→   297→
+   298→   298→        <Sheet open={filtersOpen} onOpenChange={setFiltersOpen}>
+   299→   299→          <SheetTrigger asChild>
+   300→   300→            <Button variant="outline" className="min-h-11 gap-2 rounded-full lg:hidden">
+   301→   301→              <SlidersHorizontal className="h-4 w-4" aria-hidden />
+   302→   302→              Filters
+   303→   303→              {activeCount > 0 && (
+   304→   304→                <Badge className="h-5 min-w-5 rounded-full px-1.5 text-xs">{activeCount}</Badge>
+   305→   305→              )}
+   306→   306→            </Button>
+   307→   307→          </SheetTrigger>
+   308→   308→          <SheetContent side="left" className="flex w-[85vw] max-w-sm flex-col p-0 sm:max-w-xs">
+   309→   309→            <SheetHeader className="flex flex-row items-center justify-between border-b px-4 py-3">
+   310→   310→              <SheetTitle className="text-base">Filters</SheetTitle>
+   311→   311→              <button onClick={() => { clearAll(); }} className="text-xs font-semibold text-primary hover:underline">Reset</button>
+   312→   312→            </SheetHeader>
+   313→   313→            <div className="flex-1 overflow-y-auto px-4 pb-4 pt-4">{filterPanel}</div>
+   314→   314→            <div className="border-t bg-white p-4">
+   315→   315→              <Button className="min-h-11 w-full rounded-full" onClick={() => setFiltersOpen(false)}>
+   316→   316→                Apply Filters
+   317→   317→              </Button>
+   318→   318→            </div>
+   319→   319→          </SheetContent>
+   320→   320→        </Sheet>
+   321→   321→
+   322→   322→        <div className="flex w-full items-center gap-2 sm:w-auto">
+   323→   323→          <Label htmlFor="sort" className="sr-only">Sort results</Label>
+   324→   324→          <Select value={filters.sort} onValueChange={(v) => update({ sort: v as SortKey })}>
+   325→   325→            <SelectTrigger id="sort" aria-label="Sort results" className="min-h-11 flex-1 rounded-full bg-secondary/60 sm:w-48 sm:flex-none">
+   326→   326→              <SelectValue />
+   327→   327→            </SelectTrigger>
+   328→   328→            <SelectContent>
+   329→   329→              {SORTS.map((s) => (
+   330→   330→                <SelectItem key={s} value={s}>{SORT_LABELS[s]}</SelectItem>
+   331→   331→              ))}
+   332→   332→            </SelectContent>
+   333→   333→          </Select>
+   334→   334→        </div>
+   335→   335→      </div>
+   336→   336→
+   337→   337→      {/* Category hero strip (storyboard 13/14 header) */}
+   338→   338→      {(() => {
+   339→   339→        const cat = categories.find((c) => c.slug === filters.category);
+   340→   340→        if (!cat) return null;
+   341→   341→        return (
+   342→   342→          <div className="brand-gradient-soft relative mt-4 flex items-center justify-between gap-3 overflow-hidden rounded-2xl px-5 py-4">
+   343→   343→            <div aria-hidden className="pointer-events-none absolute -right-6 -top-8 h-28 w-28 rounded-full bg-white/25" />
+   344→   344→            <div className="relative">
+   345→   345→              <p className="flex items-center gap-2 text-base font-bold text-emerald-950">
+   346→   346→                <CategoryIcon icon={cat.icon} className="h-4.5 w-4.5" /> {cat.name}
+   347→   347→              </p>
+   348→   348→              <p className="mt-0.5 text-xs text-emerald-900/70">All your healthcare needs in one place.</p>
+   349→   349→            </div>
+   350→   350→            <span className="relative rounded-full bg-white/70 px-3 py-1 text-xs font-bold text-emerald-900">
+   351→   351→              {loading ? "…" : counts.offers} offers
+   352→   352→            </span>
+   353→   353→          </div>
+   354→   354→        );
+   355→   355→      })()}
+   356→   356→
+   357→   357→      {/* Category chips */}
+   358→   358→      <div className="no-scrollbar -mx-4 mt-4 flex gap-2 overflow-x-auto px-4 pb-1 sm:mt-5">
+   359→   359→        <button
+   360→   360→          onClick={() => update({ category: "" })}
+   361→   361→          className={cn(
+   362→   362→            "min-h-11 shrink-0 rounded-full border px-4 text-xs font-semibold transition",
+   363→   363→            filters.category === "" ? "border-primary bg-accent text-primary" : "border-border bg-white text-muted-foreground hover:border-primary/40"
+   364→   364→          )}
+   365→   365→        >
+   366→   366→          All categories
+   367→   367→        </button>
+   368→   368→        {categories.map((c) => (
+   369→   369→          <button
+   370→   370→            key={c.id}
+   371→   371→            onClick={() => update({ category: c.slug })}
+   372→   372→            className={cn(
+   373→   373→              "inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition",
+   374→   374→              filters.category === c.slug ? "border-primary bg-accent text-primary" : "border-border bg-white text-muted-foreground hover:border-primary/40"
+   375→   375→            )}
+   376→   376→          >
+   377→   377→            <CategoryIcon icon={c.icon} className="h-3.5 w-3.5" />
+   378→   378→            {c.name}
+   379→   379→          </button>
+   380→   380→        ))}
+   381→   381→      </div>
+   382→   382→
+   383→   383→      {/* Layout: sidebar (desktop) + results */}
+   384→   384→      <div className="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-[17rem_1fr]">
+   385→   385→        <aside className="hidden lg:block" aria-label="Search filters">
+   386→   386→          <div className="sticky top-20 max-h-[calc(100vh-6rem)] overflow-y-auto scrollbar-thin rounded-2xl border border-border bg-white p-5">
+   387→   387→            {filterPanel}
+   388→   388→          </div>
+   389→   389→        </aside>
+   390→   390→
+   391→   391→        <div className="min-w-0">
+   392→   392→          <Tabs value={tab} onValueChange={(v) => setTab(v as "offers" | "agencies")}>
+   393→   393→            <TabsList className="h-11 w-full justify-start overflow-x-auto rounded-full bg-secondary/80 p-1 no-scrollbar sm:w-auto">
+   394→   394→              <TabsTrigger value="offers" className="min-h-11 rounded-full px-4">Offers ({loading ? "…" : counts.offers})</TabsTrigger>
+   395→   395→              <TabsTrigger value="agencies" className="min-h-11 rounded-full px-4">Agencies ({loading ? "…" : counts.agencies})</TabsTrigger>
+   396→   396→            </TabsList>
+   397→   397→
+   398→   398→            {/* Offers tab */}
+   399→   399→            <TabsContent value="offers" className="mt-4">
+   400→   400→              {loading ? (
+   401→   401→                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+   402→   402→                  {Array.from({ length: 6 }).map((_, i) => <CardSkeleton key={i} />)}
+   403→   403→                </div>
+   404→   404→              ) : error ? (
+   405→   405→                <ErrorState
+   406→   406→                  title="Couldn't load results"
+   407→   407→                  body="Please check your connection and try again."
+   408→   408→                  onRetry={() => setRetryKey((k) => k + 1)}
+   409→   409→                />
+   410→   410→              ) : offers.length === 0 ? (
+   411→   411→                <EmptyState
+   412→   412→                  icon={Search}
+   413→   413→                  title="No results found"
+   414→   414→                  body="Try removing some filters or searching a different area."
+   415→   415→                  action={
+   416→   416→                    <Button className="rounded-full" onClick={clearAll}>Clear filters</Button>
+   417→   417→                  }
+   418→   418→                />
+   419→   419→              ) : (
+   420→   420→                <>
+   421→   421→                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+   422→   422→                    {offers.map((offer) => (
+   423→   423→                      <OfferCard key={offer.id} offer={offer} onSaveToggle={toggle} saved={savedIds.has(offer.id)} />
+   424→   424→                    ))}
+   425→   425→                  </div>
+   426→   426→                  {hasMore && (
+   427→   427→                    <div className="mt-6 flex flex-col items-center gap-2">
+   428→   428→                      <Button variant="outline" disabled={loadingMore} onClick={loadMore} className="min-h-11 rounded-full px-6">
+   429→   429→                        {loadingMore ? "Loading…" : "Load more offers"}
+   430→   430→                      </Button>
+   431→   431→                      <p className="text-xs text-muted-foreground">Showing {offersShown} of {counts.offers}</p>
+   432→   432→                    </div>
+   433→   433→                  )}
+   434→   434→                </>
+   435→   435→              )}
+   436→   436→            </TabsContent>
+   437→   437→
+   438→   438→            {/* Agencies tab */}
+   439→   439→            <TabsContent value="agencies" className="mt-4">
+   440→   440→              {/* Map / List toggle (storyboard 16) */}
+   441→   441→              <div className="mb-4 flex items-center justify-between gap-3">
+   442→   442→                <p className="text-sm font-semibold text-foreground">
+   443→   443→                  Providers near you
+   444→   444→                  {!loading && <span className="ml-1.5 text-xs font-normal text-muted-foreground">· {counts.agencies} verified</span>}
+   445→   445→                </p>
+   446→   446→                <div role="radiogroup" aria-label="Result view" className="flex rounded-full border border-border bg-secondary/70 p-1">
+   447→   447→                  <button
+   448→   448→                    role="radio"
+   449→   449→                    aria-checked={view === "list"}
+   450→   450→                    onClick={() => setView("list")}
+   451→   451→                    className={cn("inline-flex min-h-9 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold transition", view === "list" ? "bg-white text-primary shadow-sm" : "text-muted-foreground")}
+   452→   452→                  >
+   453→   453→                    <ListIcon className="h-3.5 w-3.5" /> List
+   454→   454→                  </button>
+   455→   455→                  <button
+   456→   456→                    role="radio"
+   457→   457→                    aria-checked={view === "map"}
+   458→   458→                    onClick={() => setView("map")}
+   459→   459→                    className={cn("inline-flex min-h-9 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold transition", view === "map" ? "bg-white text-primary shadow-sm" : "text-muted-foreground")}
+   460→   460→                  >
+   461→   461→                    <MapIcon className="h-3.5 w-3.5" /> Map
+   462→   462→                  </button>
+   463→   463→                </div>
+   464→   464→              </div>
+   465→   465→
+   466→   466→              {loading ? (
+   467→   467→                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+   468→   468→                  {Array.from({ length: 6 }).map((_, i) => <CardSkeleton key={i} />)}
+   469→   469→                </div>
+   470→   470→              ) : error ? (
+   471→   471→                <ErrorState onRetry={() => setRetryKey((k) => k + 1)} />
+   472→   472→              ) : agencies.length === 0 ? (
+   473→   473→                <EmptyState
+   474→   474→                  icon={MapPin}
+   475→   475→                  title="No results found"
+   476→   476→                  body="Try removing some filters or searching a different area."
+   477→   477→                  action={<Button className="rounded-full" onClick={clearAll}>Clear filters</Button>}
+   478→   478→                />
+   479→   479→              ) : view === "map" ? (
+   480→   480→                /* ── Map view — decorative pin board + provider cards ── */
+   481→   481→                <div className="overflow-hidden rounded-3xl border border-border">
+   482→   482→                  <div className="relative h-[380px]">
+   483→   483→                    <img src="/images/map-soft.png" alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover" />
+   484→   484→                    {agencies.slice(0, 8).map((a) => {
+   485→   485→                      const pin = localityPin(a.locality?.name ?? a.name);
+   486→   486→                      return (
+   487→   487→                        <span
+   488→   488→                          key={a.id}
+   489→   489→                          aria-hidden
+   490→   490→                          className="absolute -translate-x-1/2 -translate-y-full"
+   491→   491→                          style={{ left: `${pin.x}%`, top: `${pin.y}%` }}
+   492→   492→                        >
+   493→   493→                          <span className="grid h-8 w-8 place-items-center rounded-full bg-white text-primary shadow-md ring-2 ring-primary/20">
+   494→   494→                            <MapPin className="h-4 w-4" />
+   495→   495→                          </span>
+   496→   496→                        </span>
+   497→   497→                      );
+   498→   498→                    })}
+   499→   499→                    <span className="absolute left-1/2 top-1/2 grid h-10 w-10 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-primary text-white shadow-lg ring-4 ring-primary/20" aria-hidden>
+   500→   500→                      <Navigation className="h-4.5 w-4.5" />
+   501→   501→                    </span>
+   502→   502→                  </div>
+   503→   503→                  <div className="no-scrollbar flex snap-x gap-3 overflow-x-auto border-t bg-secondary/50 p-3">
+   504→   504→                    {agencies.map((a) => {
+   505→   505→                      const best = a.topOffers?.[0];
+   506→   506→                      const km = localityDistance(a.locality?.name ?? "");
+   507→   507→                      return (
+   508→   508→                        <button
+   509→   509→                          key={a.id}
+   510→   510→                          onClick={() => navigate(`/agency/${a.slug}`)}
+   511→   511→                          className="card-soft flex w-64 shrink-0 snap-start items-center gap-3 p-3 text-left transition hover:shadow-md"
+   512→   512→                        >
+   513→   513→                          <img src={coverFor(a.category?.icon)} alt="" aria-hidden className="h-14 w-14 shrink-0 rounded-xl object-cover" loading="lazy" />
+   514→   514→                          <span className="min-w-0 flex-1">
+   515→   515→                            <span className="block truncate text-sm font-semibold text-foreground">{a.name}</span>
+   516→   516→                            <span className="mt-0.5 block text-xs text-muted-foreground">{a.locality?.name} · {km} km</span>
+   517→   517→                            {best ? (
+   518→   518→                              <span className="mt-1 flex items-baseline gap-1.5">
+   519→   519→                                <span className="text-sm font-bold text-primary">{formatINR(best.discountedPrice)}</span>
+   520→   520→                                <span className="text-xs line-through opacity-50">{formatINR(best.originalPrice)}</span>
+   521→   521→                                <span className="rounded-full bg-primary px-1.5 py-0.5 text-[0.625rem] font-bold text-primary-foreground">{best.discountPct}% OFF</span>
+   522→   522→                              </span>
+   523→   523→                            ) : (
+   524→   524→                              <span className="mt-1 block text-xs text-muted-foreground">Offers coming soon</span>
+   525→   525→                            )}
+   526→   526→                          </span>
+   527→   527→                        </button>
+   528→   528→                      );
+   529→   529→                    })}
+   530→   530→                  </div>
+   531→   531→                </div>
+   532→   532→              ) : (
+   533→   533→                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+   534→   534→                  {agencies.map((agency) => (
+   535→   535→                    <div key={agency.id} className="relative">
+   536→   536→                      <AgencyCard agency={agency} onSaveToggle={toggle} saved={savedIds.has(agency.id)} />
+   537→   537→                      <span className="pointer-events-none absolute right-3 top-[7.2rem] z-10 rounded-full bg-white/95 px-2 py-0.5 text-xs font-semibold text-foreground shadow-sm">
+   538→   538→                        {localityDistance(agency.locality?.name ?? "")} km
+   539→   539→                      </span>
+   540→   540→                    </div>
+   541→   541→                  ))}
+   542→   542→                </div>
+   543→   543→              )}
+   544→   544→            </TabsContent>
+   545→   545→          </Tabs>
+   546→   546→
+   547→   547→          {/* Loading hint under results while boot catches up */}
+   548→   548→          {!ready && (
+   549→   549→            <div className="mt-6 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+   550→   550→              <Skeleton className="h-3 w-3 rounded-full" /> Loading categories…
+   551→   551→            </div>
+   552→   552→          )}
+   553→   553→        </div>
+   554→   554→      </div>
+   555→   555→    </div>
+   556→   556→  );
+   557→   557→}
+   558→   558→
+   559→   559→// ─── Filter panel (shared by desktop sidebar and mobile sheet) ───────────────
+   560→   560→
+   561→   561→function FilterPanel({
+   562→   562→  filters, update, qValue, onQChange, categories, cities, localities, onCityChange, onClear, loadingBoot, onApply,
+   563→   563→}: {
+   564→   564→  filters: Filters;
+   565→   565→  update: (patch: Partial<Filters>) => void;
+   566→   566→  qValue: string;
+   567→   567→  onQChange: (q: string) => void;
+   568→   568→  categories: Array<{ id: string; name: string; slug: string }>;
+   569→   569→  cities: Array<{ id: string; name: string; slug: string; localities: Array<{ id: string; name: string }> }>;
+   570→   570→  localities: Array<{ id: string; name: string }>;
+   571→   571→  onCityChange: (slug: string) => void;
+   572→   572→  onClear: () => void;
+   573→   573→  loadingBoot: boolean;
+   574→   574→  onApply?: () => void;
+   575→   575→}) {
+   576→   576→  return (
+   577→   577→    <div className="space-y-6">
+   578→   578→      <div className="flex items-center justify-between">
+   579→   579→        <h2 className="text-sm font-bold uppercase tracking-wide text-muted-foreground">Refine</h2>
+   580→   580→        <button
+   581→   581→          onClick={onClear}
+   582→   582→          className="text-xs font-semibold text-primary hover:underline"
+   583→   583→        >
+   584→   584→          Clear all
+   585→   585→        </button>
+   586→   586→      </div>
+   587→   587→
+   588→   588→      {/* Search text */}
+   589→   589→      <div>
+   590→   590→        <Label htmlFor="f-q" className="mb-1.5 block text-xs font-semibold text-foreground">Keyword</Label>
+   591→   591→        <div className="relative">
+   592→   592→          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+   593→   593→          <Input
+   594→   594→            id="f-q"
+   595→   595→            value={qValue}
+   596→   596→            onChange={(e) => onQChange(e.target.value)}
+   597→   597→            placeholder="Clinic, service, area…"
+   598→   598→            className="h-11 rounded-xl pl-9"
+   599→   599→          />
+   600→   600→        </div>
+   601→   601→      </div>
+   602→   602→
+   603→   603→      {/* City */}
+   604→   604→      <div>
+   605→   605→        <Label className="mb-1.5 block text-xs font-semibold text-foreground">City</Label>
+   606→   606→        <Select value={filters.city || "all"} onValueChange={(v) => onCityChange(v)}>
+   607→   607→          <SelectTrigger aria-label="Filter by city" className="min-h-11 rounded-xl">
+   608→   608→            <MapPin className="h-4 w-4 text-primary" aria-hidden />
+   609→   609→            <SelectValue placeholder="All cities" />
+   610→   610→          </SelectTrigger>
+   611→   611→          <SelectContent>
+   612→   612→            <SelectItem value="all">All cities</SelectItem>
+   613→   613→            {cities.map((c) => (
+   614→   614→              <SelectItem key={c.id} value={c.slug}>{c.name}</SelectItem>
+   615→   615→            ))}
+   616→   616→          </SelectContent>
+   617→   617→        </Select>
+   618→   618→      </div>
+   619→   619→
+   620→   620→      {/* Locality (depends on city) */}
+   621→   621→      <div>
+   622→   622→        <Label className="mb-1.5 block text-xs font-semibold text-foreground">Locality</Label>
+   623→   623→        <Select
+   624→   624→          value={filters.locality || undefined}
+   625→   625→          onValueChange={(v) => update({ locality: v === "any" ? "" : v })}
+   626→   626→          disabled={!filters.city}
+   627→   627→        >
+   628→   628→          <SelectTrigger aria-label="Filter by locality" className="min-h-11 rounded-xl">
+   629→   629→            <SelectValue placeholder={filters.city ? "All localities" : "Choose a city first"} />
+   630→   630→          </SelectTrigger>
+   631→   631→          <SelectContent>
+   632→   632→            <SelectItem value="any">All localities</SelectItem>
+   633→   633→            {localities.map((l) => (
+   634→   634→              <SelectItem key={l.id} value={l.id}>{l.name}</SelectItem>
+   635→   635→            ))}
+   636→   636→          </SelectContent>
+   637→   637→        </Select>
+   638→   638→        {!filters.city && <p className="mt-1 text-xs text-muted-foreground">Pick a city to see localities</p>}
+   639→   639→      </div>
+   640→   640→
+   641→   641→      {/* Min discount */}
+   642→   642→      <div>
+   643→   643→        <div className="mb-2 flex items-center justify-between">
+   644→   644→          <Label className="text-xs font-semibold text-foreground">Min discount</Label>
+   645→   645→          <span className="text-xs font-bold text-primary">{filters.minDiscount > 0 ? `${filters.minDiscount}%+` : "Any"}</span>
+   646→   646→        </div>
+   647→   647→        <Slider
+   648→   648→          aria-label="Minimum discount percentage"
+   649→   649→          value={[filters.minDiscount]}
+   650→   650→          onValueChange={([v]) => update({ minDiscount: v })}
+   651→   651→          min={0}
+   652→   652→          max={60}
+   653→   653→          step={5}
+   654→   654→        />
+   655→   655→        <div className="mt-1 flex justify-between text-xs text-muted-foreground">
+   656→   656→          <span>Any</span><span>30%</span><span>60%</span>
+   657→   657→        </div>
+   658→   658→      </div>
+   659→   659→
+   660→   660→      {/* Distance (storyboard 9 — demo distances derived from locality) */}
+   661→   661→      <div>
+   662→   662→        <div className="mb-2 flex items-center justify-between">
+   663→   663→          <Label className="flex items-center gap-1 text-xs font-semibold text-foreground">
+   664→   664→            <MapPin className="h-3.5 w-3.5 text-primary" aria-hidden />Distance
+   665→   665→          </Label>
+   666→   666→          <span className="text-xs font-bold text-primary">{filters.maxKm > 0 ? `${filters.maxKm} km` : "Any"}</span>
+   667→   667→        </div>
+   668→   668→        <Slider
+   669→   669→          aria-label="Maximum distance"
+   670→   670→          value={[filters.maxKm]}
+   671→   671→          onValueChange={([v]) => update({ maxKm: v })}
+   672→   672→          min={0}
+   673→   673→          max={12}
+   674→   674→          step={1}
+   675→   675→        />
+   676→   676→        <div className="mt-1 flex justify-between text-xs text-muted-foreground">
+   677→   677→          <span>Any</span><span>6 km</span><span>12 km</span>
+   678→   678→        </div>
+   679→   679→      </div>
+   680→   680→
+   681→   681→      {/* Price range */}
+   682→   682→      <div>
+   683→   683→        <Label className="mb-1.5 block text-xs font-semibold text-foreground">
+   684→   684→          <IndianRupee className="mr-1 inline h-3.5 w-3.5" aria-hidden />Offer price (₹)
+   685→   685→        </Label>
+   686→   686→        <div className="grid grid-cols-2 gap-2">
+   687→   687→          <Select
+   688→   688→            value={filters.minPrice ? String(filters.minPrice) : "any"}
+   689→   689→            onValueChange={(v) => update({ minPrice: v === "any" ? 0 : Number(v) })}
+   690→   690→          >
+   691→   691→            <SelectTrigger aria-label="Minimum offer price" className="min-h-11 rounded-xl text-xs">
+   692→   692→              <SelectValue placeholder="Min" />
+   693→   693→            </SelectTrigger>
+   694→   694→            <SelectContent>
+   695→   695→              <SelectItem value="any">Min — any</SelectItem>
+   696→   696→              {PRICE_STEPS.map((p) => (
+   697→   697→                <SelectItem key={p} value={String(p)}>{formatINR(toPaise(p))}</SelectItem>
+   698→   698→              ))}
+   699→   699→            </SelectContent>
+   700→   700→          </Select>
+   701→   701→          <Select
+   702→   702→            value={filters.maxPrice ? String(filters.maxPrice) : "any"}
+   703→   703→            onValueChange={(v) => update({ maxPrice: v === "any" ? 0 : Number(v) })}
+   704→   704→          >
+   705→   705→            <SelectTrigger aria-label="Maximum offer price" className="min-h-11 rounded-xl text-xs">
+   706→   706→              <SelectValue placeholder="Max" />
+   707→   707→            </SelectTrigger>
+   708→   708→            <SelectContent>
+   709→   709→              <SelectItem value="any">Max — any</SelectItem>
+   710→   710→              {PRICE_STEPS.map((p) => (
+   711→   711→                <SelectItem key={p} value={String(p)}>{formatINR(toPaise(p))}</SelectItem>
+   712→   712→              ))}
+   713→   713→            </SelectContent>
+   714→   714→          </Select>
+   715→   715→        </div>
+   716→   716→      </div>
+   717→   717→
+   718→   718→      {/* Min rating chips */}
+   719→   719→      <div>
+   720→   720→        <Label className="mb-2 block text-xs font-semibold text-foreground">
+   721→   721→          <Star className="mr-1 inline h-3.5 w-3.5" aria-hidden />Rating
+   722→   722→        </Label>
+   723→   723→        <div className="flex flex-wrap gap-2">
+   724→   724→          {[
+   725→   725→            { v: 0, label: "Any" },
+   726→   726→            { v: 4.5, label: "4.5+" },
+   727→   727→            { v: 4, label: "4.0+" },
+   728→   728→            { v: 3.5, label: "3.5+" },
+   729→   729→          ].map((r) => (
+   730→   730→            <button
+   731→   731→              key={r.v}
+   732→   732→              onClick={() => update({ minRating: r.v })}
+   733→   733→              aria-pressed={filters.minRating === r.v}
+   734→   734→              className={cn(
+   735→   735→                "min-h-11 rounded-full border px-3.5 text-xs font-semibold transition",
+   736→   736→                filters.minRating === r.v ? "border-primary bg-accent text-primary" : "border-border bg-white text-muted-foreground hover:border-primary/40"
+   737→   737→              )}
+   738→   738→            >
+   739→   739→              {r.label}
+   740→   740→            </button>
+   741→   741→          ))}
+   742→   742→        </div>
+   743→   743→      </div>
+   744→   744→
+   745→   745→      {/* Switches */}
+   746→   746→      <div className="space-y-3 rounded-xl bg-secondary/60 p-3.5">
+   747→   747→        <div className="flex items-center justify-between gap-3">
+   748→   748→          <Label htmlFor="f-pay" className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+   749→   749→            <Wallet className="h-3.5 w-3.5 text-primary" aria-hidden /> Pay at agency
+   750→   750→          </Label>
+   751→   751→          <Switch
+   752→   752→            id="f-pay"
+   753→   753→            checked={filters.payAtAgency}
+   754→   754→            onCheckedChange={(v) => update({ payAtAgency: v })}
+   755→   755→            aria-label="Only show offers that can be paid at the agency"
+   756→   756→          />
+   757→   757→        </div>
+   758→   758→        <div className="flex items-center justify-between gap-3">
+   759→   759→          <Label htmlFor="f-verified" className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+   760→   760→            <BadgeCheck className="h-3.5 w-3.5 text-primary" aria-hidden /> Verified only
+   761→   761→          </Label>
+   762→   762→          <Switch
+   763→   763→            id="f-verified"
+   764→   764→            checked={filters.verified}
+   765→   765→            onCheckedChange={(v) => update({ verified: v })}
+   766→   766→            aria-label="Only show verified agencies"
+   767→   767→          />
+   768→   768→        </div>
+   769→   769→      </div>
+   770→   770→
+   771→   771→      {loadingBoot && (
+   772→   772→        <p className="text-xs text-muted-foreground">Loading categories and cities…</p>
+   773→   773→      )}
+   774→   774→
+   775→   775→      {onApply && (
+   776→   776→        <Button className="min-h-11 w-full rounded-full" onClick={onApply}>
+   777→   777→          Apply Filters
+   778→   778→        </Button>
+   779→   779→      )}
+   780→   780→    </div>
+   781→   781→  );
+   782→   782→}
+   783→   783→

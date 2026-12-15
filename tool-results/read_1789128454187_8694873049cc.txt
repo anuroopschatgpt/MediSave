@@ -1,0 +1,753 @@
+     1→     1→"use client";
+     2→     2→
+     3→     3→import * as React from "react";
+     4→     4→import { toast } from "sonner";
+     5→     5→import {
+     6→     6→  CalendarDays, CalendarClock, Check, CheckCircle2, ChevronRight, Copy, Heart, LifeBuoy,
+     7→     7→  Loader2, Mail, MapPin, Phone, ReceiptText, Send, ShieldCheck, Ticket, UserRound,
+     8→     8→} from "lucide-react";
+     9→     9→import { cn } from "@/lib/utils";
+    10→    10→import { formatINR } from "@/lib/money";
+    11→    11→import { api } from "@/lib/client/api";
+    12→    12→import { navigate, useHashRoute } from "@/lib/client/router";
+    13→    13→import { useApp } from "@/lib/client/store";
+    14→    14→import {
+    15→    15→  CardSkeleton, EmptyState, ErrorState, PayLabels, SectionHeading, StatusBadge,
+    16→    16→} from "@/components/shared/bits";
+    17→    17→import { AgencyCard, OfferCard, useSaved, type AgencyCardData, type OfferCardData } from "@/components/shared/cards";
+    18→    18→import { Button } from "@/components/ui/button";
+    19→    19→import { Input } from "@/components/ui/input";
+    20→    20→import { Label } from "@/components/ui/label";
+    21→    21→import { Switch } from "@/components/ui/switch";
+    22→    22→import { Textarea } from "@/components/ui/textarea";
+    23→    23→import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+    24→    24→import { ReviewDialog } from "./ReviewDialog";
+    25→    25→
+    26→    26→// ─── Customer account: bookings · saved · profile · support ──────────────────
+    27→    27→
+    28→    28→type Section = "bookings" | "saved" | "profile" | "support";
+    29→    29→type BookingTab = "ACTIVE_VOUCHERS" | "UPCOMING" | "COMPLETED" | "CANCELLED";
+    30→    30→
+    31→    31→const SECTIONS: Array<{ key: Section; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    32→    32→  { key: "bookings", label: "Bookings", icon: Ticket },
+    33→    33→  { key: "saved", label: "Saved", icon: Heart },
+    34→    34→  { key: "profile", label: "Profile", icon: UserRound },
+    35→    35→  { key: "support", label: "Support", icon: LifeBuoy },
+    36→    36→];
+    37→    37→
+    38→    38→const BOOKING_TABS: Array<{ key: BookingTab; label: string }> = [
+    39→    39→  { key: "ACTIVE_VOUCHERS", label: "Active vouchers" },
+    40→    40→  { key: "UPCOMING", label: "Upcoming" },
+    41→    41→  { key: "COMPLETED", label: "Completed" },
+    42→    42→  { key: "CANCELLED", label: "Cancelled" },
+    43→    43→];
+    44→    44→
+    45→    45→interface BookingListItem {
+    46→    46→  id: string;
+    47→    47→  reference: string;
+    48→    48→  status: string;
+    49→    49→  payRoute: string;
+    50→    50→  paymentStatus: string;
+    51→    51→  agency: { id: string; slug: string; name: string; verified: boolean; logoText: string | null; locality?: { name: string } | null; city?: { name: string } | null };
+    52→    52→  offer: { title: string; expiresAt: string; payRoute: string };
+    53→    53→  voucher: { code: string; status: string; expiresAt: string } | null;
+    54→    54→  originalPrice: number;
+    55→    55→  finalAmount: number;
+    56→    56→  totalCharged: number;
+    57→    57→  hasReview: boolean;
+    58→    58→  createdAt: string;
+    59→    59→  redeemedAt: string | null;
+    60→    60→  cancelledAt: string | null;
+    61→    61→}
+    62→    62→
+    63→    63→interface ProfileData {
+    64→    64→  user: { id: string; name: string; email: string; phone: string | null; createdAt: string; emailConsent: boolean; whatsappConsent: boolean };
+    65→    65→  profile: { city: string | null; communication: string; address: string | null } | null;
+    66→    66→}
+    67→    67→
+    68→    68→function fmtDate(iso: string | Date, withYear = true): string {
+    69→    69→  return new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", ...(withYear ? { year: "numeric" } : {}) });
+    70→    70→}
+    71→    71→
+    72→    72→function copyCode(code: string, label = "Code") {
+    73→    73→  navigator.clipboard.writeText(code).then(() => toast.success(`${label} ${code} copied`));
+    74→    74→}
+    75→    75→
+    76→    76→export default function AccountPage({ section = "bookings" }: { section?: string }) {
+    77→    77→  const { user } = useApp();
+    78→    78→  const route = useHashRoute();
+    79→    79→  const active: Section = (SECTIONS.some((s) => s.key === section) ? section : "bookings") as Section;
+    80→    80→  const [profileData, setProfileData] = React.useState<ProfileData | null>(null);
+    81→    81→
+    82→    82→  React.useEffect(() => {
+    83→    83→    let alive = true;
+    84→    84→    api.get<ProfileData>("/api/customer/profile")
+    85→    85→      .then((d) => alive && setProfileData(d))
+    86→    86→      .catch(() => null);
+    87→    87→    return () => {
+    88→    88→      alive = false;
+    89→    89→    };
+    90→    90→  }, []);
+    91→    91→
+    92→    92→  const firstName = user?.name.split(" ")[0] ?? "there";
+    93→    93→
+    94→    94→  return (
+    95→    95→    <div className="mx-auto max-w-6xl px-4 py-6 sm:py-10">
+    96→    96→      {/* Greeting header */}
+    97→    97→      <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+    98→    98→        <div>
+    99→    99→          <h1 className="navy-heading text-2xl sm:text-3xl">Hi {firstName} 👋</h1>
+   100→   100→          <p className="mt-1 text-sm text-muted-foreground">
+   101→   101→            {profileData?.user?.createdAt ? `Member since ${fmtDate(profileData.user.createdAt)}` : "Your MediSave account"}
+   102→   102→            {user?.email ? ` · ${user.email}` : ""}
+   103→   103→          </p>
+   104→   104→        </div>
+   105→   105→        <Button variant="outline" onClick={() => navigate("/search")} className="min-h-11 rounded-xl">
+   106→   106→          Explore offers
+   107→   107→        </Button>
+   108→   108→      </div>
+   109→   109→
+   110→   110→      {/* Mobile chips */}
+   111→   111→      <div className="no-scrollbar mb-4 flex gap-2 overflow-x-auto pb-1 lg:hidden" role="tablist" aria-label="Account sections">
+   112→   112→        {SECTIONS.map((s) => (
+   113→   113→          <button
+   114→   114→            key={s.key}
+   115→   115→            role="tab"
+   116→   116→            aria-selected={active === s.key}
+   117→   117→            onClick={() => navigate(`/account/${s.key}`, { replace: true })}
+   118→   118→            className={cn(
+   119→   119→              "flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border px-4 text-sm font-semibold transition",
+   120→   120→              active === s.key ? "border-primary bg-accent text-primary" : "border-border bg-white text-muted-foreground hover:text-foreground"
+   121→   121→            )}
+   122→   122→          >
+   123→   123→            <s.icon className="h-4 w-4" /> {s.label}
+   124→   124→          </button>
+   125→   125→        ))}
+   126→   126→      </div>
+   127→   127→
+   128→   128→      <div className="grid gap-6 lg:grid-cols-[220px_1fr]">
+   129→   129→        {/* Desktop side nav */}
+   130→   130→        <nav aria-label="Account sections" className="hidden self-start lg:block">
+   131→   131→          <div className="card-soft space-y-1 p-2">
+   132→   132→            {SECTIONS.map((s) => (
+   133→   133→              <button
+   134→   134→                key={s.key}
+   135→   135→                onClick={() => navigate(`/account/${s.key}`, { replace: true })}
+   136→   136→                aria-current={active === s.key ? "page" : undefined}
+   137→   137→                className={cn(
+   138→   138→                  "flex min-h-11 w-full items-center gap-2.5 rounded-xl px-3.5 text-sm font-semibold transition",
+   139→   139→                  active === s.key ? "bg-accent text-primary" : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+   140→   140→                )}
+   141→   141→              >
+   142→   142→                <s.icon className="h-4.5 w-4.5" /> {s.label}
+   143→   143→                <ChevronRight className={cn("ml-auto h-4 w-4 transition", active === s.key ? "opacity-100" : "opacity-0")} />
+   144→   144→              </button>
+   145→   145→            ))}
+   146→   146→          </div>
+   147→   147→        </nav>
+   148→   148→
+   149→   149→        <div className="min-w-0">
+   150→   150→          {active === "bookings" && <BookingsSection routeKey={route.path} />}
+   151→   151→          {active === "saved" && <SavedSection />}
+   152→   152→          {active === "profile" && <ProfileSection data={profileData} />}
+   153→   153→          {active === "support" && <SupportSection />}
+   154→   154→        </div>
+   155→   155→      </div>
+   156→   156→    </div>
+   157→   157→  );
+   158→   158→}
+   159→   159→
+   160→   160→// ── Bookings ──────────────────────────────────────────────────────────────────
+   161→   161→
+   162→   162→function BookingsSection({ routeKey }: { routeKey: string }) {
+   163→   163→  const [tab, setTab] = React.useState<BookingTab>("ACTIVE_VOUCHERS");
+   164→   164→  const [lists, setLists] = React.useState<Partial<Record<BookingTab, BookingListItem[]>>>({});
+   165→   165→  const [state, setState] = React.useState<"loading" | "ready" | "error">("loading");
+   166→   166→  const [reviewFor, setReviewFor] = React.useState<BookingListItem | null>(null);
+   167→   167→
+   168→   168→  const load = React.useCallback(async () => {
+   169→   169→    setState("loading");
+   170→   170→    try {
+   171→   171→      const results = await Promise.all(
+   172→   172→        BOOKING_TABS.map(async (t) => {
+   173→   173→          const d = await api.get<{ bookings: BookingListItem[] }>(`/api/bookings?tab=${t.key}`);
+   174→   174→          return [t.key, d.bookings] as const;
+   175→   175→        })
+   176→   176→      );
+   177→   177→      setLists(Object.fromEntries(results));
+   178→   178→      setState("ready");
+   179→   179→    } catch {
+   180→   180→      setState("error");
+   181→   181→    }
+   182→   182→  }, []);
+   183→   183→
+   184→   184→  React.useEffect(() => {
+   185→   185→    load();
+   186→   186→  }, [load]);
+   187→   187→
+   188→   188→  // Deep-link support: /account/bookings?tab=COMPLETED (kept simple — hash query)
+   189→   189→  React.useEffect(() => {
+   190→   190→    const t = new URLSearchParams(routeKey.split("?")[1] ?? "").get("tab");
+   191→   191→    if (t && BOOKING_TABS.some((b) => b.key === t)) setTab(t as BookingTab);
+   192→   192→  }, [routeKey]);
+   193→   193→
+   194→   194→  const items = lists[tab] ?? [];
+   195→   195→
+   196→   196→  function updateBooking(reference: string, patch: Partial<BookingListItem>) {
+   197→   197→    setLists((prev) => {
+   198→   198→      const next: Partial<Record<BookingTab, BookingListItem[]>> = {};
+   199→   199→      for (const [k, arr] of Object.entries(prev)) {
+   200→   200→        next[k as BookingTab] = (arr ?? []).map((b) => (b.reference === reference ? { ...b, ...patch } : b));
+   201→   201→      }
+   202→   202→      return next;
+   203→   203→    });
+   204→   204→  }
+   205→   205→
+   206→   206→  return (
+   207→   207→    <div>
+   208→   208→      <SectionHeading title="Your bookings" sub="Vouchers, reservations and visit history in one place." />
+   209→   209→
+   210→   210→      <div className="no-scrollbar mb-4 flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label="Booking filters">
+   211→   211→        {BOOKING_TABS.map((t) => {
+   212→   212→          const count = lists[t.key]?.length;
+   213→   213→          return (
+   214→   214→            <button
+   215→   215→              key={t.key}
+   216→   216→              role="tab"
+   217→   217→              aria-selected={tab === t.key}
+   218→   218→              onClick={() => setTab(t.key)}
+   219→   219→              className={cn(
+   220→   220→                "flex min-h-10 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-sm font-semibold transition",
+   221→   221→                tab === t.key ? "border-primary bg-accent text-primary" : "border-border bg-white text-muted-foreground hover:text-foreground"
+   222→   222→              )}
+   223→   223→            >
+   224→   224→              {t.label}
+   225→   225→              <span className={cn("rounded-full px-1.5 text-xs font-bold", tab === t.key ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground")}>
+   226→   226→                {count ?? "–"}
+   227→   227→              </span>
+   228→   228→            </button>
+   229→   229→          );
+   230→   230→        })}
+   231→   231→      </div>
+   232→   232→
+   233→   233→      {state === "loading" ? (
+   234→   234→        <div className="space-y-3">
+   235→   235→          <CardSkeleton /><CardSkeleton /><CardSkeleton />
+   236→   236→        </div>
+   237→   237→      ) : state === "error" ? (
+   238→   238→        <ErrorState title="Could not load your bookings" body="Check your connection and try again." onRetry={load} />
+   239→   239→      ) : items.length === 0 ? (
+   240→   240→        <EmptyState
+   241→   241→          icon={tab === "CANCELLED" ? CalendarClock : Ticket}
+   242→   242→          title={
+   243→   243→            tab === "ACTIVE_VOUCHERS" ? "No active vouchers yet"
+   244→   244→            : tab === "UPCOMING" ? "No upcoming bookings"
+   245→   245→            : tab === "COMPLETED" ? "No completed visits yet"
+   246→   246→            : "Nothing cancelled"
+   247→   247→          }
+   248→   248→          body={
+   249→   249→            tab === "CANCELLED"
+   250→   250→              ? "That's a good thing — your plans are all on track."
+   251→   251→              : "Browse verified agencies near you and book your first offer in minutes."
+   252→   252→          }
+   253→   253→          action={
+   254→   254→            tab !== "CANCELLED" ? (
+   255→   255→              <Button onClick={() => navigate("/search")} className="min-h-11 rounded-xl px-6">Explore offers</Button>
+   256→   256→            ) : undefined
+   257→   257→          }
+   258→   258→        />
+   259→   259→      ) : (
+   260→   260→        <div className="space-y-3">
+   261→   261→          {items.map((b) => (
+   262→   262→            <BookingCard key={b.id} booking={b} tab={tab} onReview={() => setReviewFor(b)} />
+   263→   263→          ))}
+   264→   264→        </div>
+   265→   265→      )}
+   266→   266→
+   267→   267→      <ReviewDialog
+   268→   268→        open={!!reviewFor}
+   269→   269→        onOpenChange={(v) => !v && setReviewFor(null)}
+   270→   270→        reference={reviewFor?.reference ?? ""}
+   271→   271→        agencyName={reviewFor?.agency.name}
+   272→   272→        onSubmitted={() => {
+   273→   273→          if (reviewFor) updateBooking(reviewFor.reference, { hasReview: true });
+   274→   274→          setReviewFor(null);
+   275→   275→        }}
+   276→   276→      />
+   277→   277→    </div>
+   278→   278→  );
+   279→   279→}
+   280→   280→
+   281→   281→function BookingCard({ booking: b, tab, onReview }: { booking: BookingListItem; tab: BookingTab; onReview: () => void }) {
+   282→   282→  const voucher = b.voucher;
+   283→   283→  const activeVoucher = !!voucher && voucher.status === "ACTIVE";
+   284→   284→  return (
+   285→   285→    <div
+   286→   286→      role="link"
+   287→   287→      tabIndex={0}
+   288→   288→      onClick={() => navigate(`/booking/${b.reference}`)}
+   289→   289→      onKeyDown={(e) => e.key === "Enter" && navigate(`/booking/${b.reference}`)}
+   290→   290→      className="card-soft group cursor-pointer p-4 transition hover:-translate-y-0.5 hover:shadow-lg sm:p-5"
+   291→   291→    >
+   292→   292→      <div className="flex items-start gap-3.5">
+   293→   293→        <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-accent text-sm font-bold text-primary">
+   294→   294→          {b.agency.logoText ?? "MS"}
+   295→   295→        </span>
+   296→   296→        <div className="min-w-0 flex-1">
+   297→   297→          <div className="flex flex-wrap items-center gap-1.5">
+   298→   298→            <p className="text-sm font-semibold text-foreground group-hover:text-primary">{b.agency.name}</p>
+   299→   299→            <span className="text-xs text-muted-foreground">· {b.agency.locality?.name ?? b.agency.city?.name ?? "Verified partner"}</span>
+   300→   300→          </div>
+   301→   301→          <p className="mt-0.5 line-clamp-1 text-sm text-muted-foreground">{b.offer.title}</p>
+   302→   302→          <div className="mt-2 flex flex-wrap items-center gap-2">
+   303→   303→            <StatusBadge status={b.status} />
+   304→   304→            <PayLabels payRoute={b.payRoute} />
+   305→   305→          </div>
+   306→   306→        </div>
+   307→   307→        <div className="flex shrink-0 flex-col items-end gap-1">
+   308→   308→          <span className="text-base font-bold text-foreground">{formatINR(b.finalAmount)}</span>
+   309→   309→          {b.originalPrice > b.finalAmount && <span className="text-xs line-through opacity-50">{formatINR(b.originalPrice)}</span>}
+   310→   310→          <ChevronRight className="h-4 w-4 text-muted-foreground transition group-hover:translate-x-0.5 group-hover:text-primary" />
+   311→   311→        </div>
+   312→   312→      </div>
+   313→   313→
+   314→   314→      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3">
+   315→   315→        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+   316→   316→          <CalendarDays className="h-3.5 w-3.5" />
+   317→   317→          {b.redeemedAt ? `Visited ${fmtDate(b.redeemedAt)}` : b.cancelledAt ? `Cancelled ${fmtDate(b.cancelledAt)}` : `Booked ${fmtDate(b.createdAt)}`}
+   318→   318→          {activeVoucher && voucher && <> · valid till {fmtDate(voucher.expiresAt)}</>}
+   319→   319→        </p>
+   320→   320→        <div className="flex items-center gap-2">
+   321→   321→          {activeVoucher && voucher && (
+   322→   322→            <button
+   323→   323→              onClick={(e) => {
+   324→   324→                e.stopPropagation();
+   325→   325→                copyCode(voucher.code, "Voucher");
+   326→   326→              }}
+   327→   327→              className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-secondary px-2.5 py-1 font-mono text-xs font-bold tracking-wide text-foreground transition hover:bg-accent"
+   328→   328→              aria-label={`Copy voucher code ${voucher.code}`}
+   329→   329→            >
+   330→   330→              {voucher.code} <Copy className="h-3 w-3" />
+   331→   331→            </button>
+   332→   332→          )}
+   333→   333→          {tab === "COMPLETED" && !b.hasReview && (
+   334→   334→            <button
+   335→   335→              onClick={(e) => {
+   336→   336→                e.stopPropagation();
+   337→   337→                onReview();
+   338→   338→              }}
+   339→   339→              className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground transition hover:bg-primary/90"
+   340→   340→            >
+   341→   341→              <ReceiptText className="h-3.5 w-3.5" /> Rate your experience
+   342→   342→            </button>
+   343→   343→          )}
+   344→   344→          {tab === "COMPLETED" && b.hasReview && (
+   345→   345→            <span className="inline-flex items-center gap-1 text-xs font-medium text-success">
+   346→   346→              <CheckCircle2 className="h-3.5 w-3.5" /> Reviewed
+   347→   347→            </span>
+   348→   348→          )}
+   349→   349→        </div>
+   350→   350→      </div>
+   351→   351→    </div>
+   352→   352→  );
+   353→   353→}
+   354→   354→
+   355→   355→// ── Saved ─────────────────────────────────────────────────────────────────────
+   356→   356→
+   357→   357→interface SavedPayload {
+   358→   358→  agencies: Array<{ savedId: string; agency: AgencyCardData; topOffers: OfferCardData[] }>;
+   359→   359→  offers: Array<{ savedId: string; offer: OfferCardData }>;
+   360→   360→}
+   361→   361→
+   362→   362→function SavedSection() {
+   363→   363→  const { savedIds, toggle } = useSaved();
+   364→   364→  const [data, setData] = React.useState<SavedPayload | null>(null);
+   365→   365→  const [state, setState] = React.useState<"loading" | "ready" | "error">("loading");
+   366→   366→
+   367→   367→  const load = React.useCallback(async () => {
+   368→   368→    setState("loading");
+   369→   369→    try {
+   370→   370→      const d = await api.get<SavedPayload>("/api/saved");
+   371→   371→      setData(d);
+   372→   372→      setState("ready");
+   373→   373→    } catch {
+   374→   374→      setState("error");
+   375→   375→    }
+   376→   376→  }, []);
+   377→   377→
+   378→   378→  React.useEffect(() => {
+   379→   379→    load();
+   380→   380→  }, [load]);
+   381→   381→
+   382→   382→  async function handleToggle(type: "AGENCY" | "OFFER", id: string) {
+   383→   383→    await toggle(type, id);
+   384→   384→    // Refresh the list so unsaved items drop out
+   385→   385→    load();
+   386→   386→  }
+   387→   387→
+   388→   388→  if (state === "loading") {
+   389→   389→    return (
+   390→   390→      <div className="space-y-3">
+   391→   391→        <CardSkeleton /><CardSkeleton /><CardSkeleton />
+   392→   392→      </div>
+   393→   393→    );
+   394→   394→  }
+   395→   395→  if (state === "error") {
+   396→   396→    return <ErrorState title="Could not load your saved items" body="Check your connection and try again." onRetry={load} />;
+   397→   397→  }
+   398→   398→
+   399→   399→  const agencies = data?.agencies ?? [];
+   400→   400→  const offers = data?.offers ?? [];
+   401→   401→
+   402→   402→  if (agencies.length === 0 && offers.length === 0) {
+   403→   403→    return (
+   404→   404→      <EmptyState
+   405→   405→        icon={Heart}
+   406→   406→        title="Nothing saved yet"
+   407→   407→        body="Tap the heart on any agency or offer to keep it here for quick booking later."
+   408→   408→        action={<Button onClick={() => navigate("/search")} className="min-h-11 rounded-xl px-6">Explore offers</Button>}
+   409→   409→      />
+   410→   410→    );
+   411→   411→  }
+   412→   412→
+   413→   413→  return (
+   414→   414→    <div className="space-y-8">
+   415→   415→      {offers.length > 0 && (
+   416→   416→        <div>
+   417→   417→          <SectionHeading title={`Saved offers (${offers.length})`} sub="Offers you hearted — grab them before they expire." />
+   418→   418→          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+   419→   419→            {offers.map(({ savedId, offer }) => (
+   420→   420→              <OfferCard key={savedId} offer={offer} saved={savedIds.has(offer.id)} onSaveToggle={handleToggle} />
+   421→   421→            ))}
+   422→   422→          </div>
+   423→   423→        </div>
+   424→   424→      )}
+   425→   425→      {agencies.length > 0 && (
+   426→   426→        <div>
+   427→   427→          <SectionHeading title={`Saved agencies (${agencies.length})`} sub="Your favourite verified partners." />
+   428→   428→          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+   429→   429→            {agencies.map(({ savedId, agency, topOffers }) => (
+   430→   430→              <AgencyCard
+   431→   431→                key={savedId}
+   432→   432→                agency={{ ...agency, topOffers }}
+   433→   433→                saved={savedIds.has(agency.id)}
+   434→   434→                onSaveToggle={handleToggle}
+   435→   435→              />
+   436→   436→            ))}
+   437→   437→          </div>
+   438→   438→        </div>
+   439→   439→      )}
+   440→   440→    </div>
+   441→   441→  );
+   442→   442→}
+   443→   443→
+   444→   444→// ── Profile ───────────────────────────────────────────────────────────────────
+   445→   445→
+   446→   446→const COMM_OPTIONS = [
+   447→   447→  { value: "EMAIL", label: "Email only" },
+   448→   448→  { value: "SMS", label: "SMS only" },
+   449→   449→  { value: "WHATSAPP", label: "WhatsApp only" },
+   450→   450→  { value: "ALL", label: "All channels" },
+   451→   451→  { value: "NONE", label: "No updates (transactional only)" },
+   452→   452→];
+   453→   453→
+   454→   454→function ProfileSection({ data }: { data: ProfileData | null }) {
+   455→   455→  const { boot, refreshSession } = useApp();
+   456→   456→  const [name, setName] = React.useState("");
+   457→   457→  const [phone, setPhone] = React.useState("");
+   458→   458→  const [city, setCity] = React.useState("");
+   459→   459→  const [address, setAddress] = React.useState("");
+   460→   460→  const [communication, setCommunication] = React.useState("EMAIL");
+   461→   461→  const [emailConsent, setEmailConsent] = React.useState(true);
+   462→   462→  const [whatsappConsent, setWhatsappConsent] = React.useState(false);
+   463→   463→  const [saving, setSaving] = React.useState(false);
+   464→   464→  const [seeded, setSeeded] = React.useState(false);
+   465→   465→
+   466→   466→  React.useEffect(() => {
+   467→   467→    if (data && !seeded) {
+   468→   468→      setName(data.user.name ?? "");
+   469→   469→      setPhone(data.user.phone ?? "");
+   470→   470→      setCity(data.profile?.city ?? "");
+   471→   471→      setAddress(data.profile?.address ?? "");
+   472→   472→      setCommunication(data.profile?.communication ?? "EMAIL");
+   473→   473→      setEmailConsent(data.user.emailConsent ?? true);
+   474→   474→      setWhatsappConsent(data.user.whatsappConsent ?? false);
+   475→   475→      setSeeded(true);
+   476→   476→    }
+   477→   477→  }, [data, seeded]);
+   478→   478→
+   479→   479→  async function save() {
+   480→   480→    if (name.trim().length < 2) {
+   481→   481→      toast.error("Please enter your full name.");
+   482→   482→      return;
+   483→   483→    }
+   484→   484→    if (phone && !/^[6-9]\d{9}$/.test(phone.replace(/[\s-]|\+91/g, ""))) {
+   485→   485→      toast.error("Enter a valid 10-digit Indian mobile number.");
+   486→   486→      return;
+   487→   487→    }
+   488→   488→    setSaving(true);
+   489→   489→    try {
+   490→   490→      await api.put("/api/customer/profile", {
+   491→   491→        name: name.trim(),
+   492→   492→        phone: phone.replace(/[\s-]|\+91/g, ""),
+   493→   493→        city: city || undefined,
+   494→   494→        address: address || undefined,
+   495→   495→        communication,
+   496→   496→        emailConsent,
+   497→   497→        whatsappConsent,
+   498→   498→      });
+   499→   499→      await refreshSession();
+   500→   500→      toast.success("Profile updated");
+   501→   501→    } catch (e) {
+   502→   502→      toast.error(e instanceof Error ? e.message : "Could not update your profile.");
+   503→   503→    } finally {
+   504→   504→      setSaving(false);
+   505→   505→    }
+   506→   506→  }
+   507→   507→
+   508→   508→  if (!data) return <CardSkeleton />;
+   509→   509→
+   510→   510→  return (
+   511→   511→    <div className="space-y-6">
+   512→   512→      <SectionHeading title="Profile & preferences" sub="How we reach you about bookings, vouchers and offers." />
+   513→   513→
+   514→   514→      <div className="card-soft p-5 sm:p-6">
+   515→   515→        <div className="grid gap-4 sm:grid-cols-2">
+   516→   516→          <div className="space-y-1.5">
+   517→   517→            <Label htmlFor="pf-name">Full name</Label>
+   518→   518→            <Input id="pf-name" value={name} onChange={(e) => setName(e.target.value)} className="h-12 rounded-xl" autoComplete="name" />
+   519→   519→          </div>
+   520→   520→          <div className="space-y-1.5">
+   521→   521→            <Label htmlFor="pf-phone">Mobile number</Label>
+   522→   522→            <div className="relative">
+   523→   523→              <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm font-medium text-muted-foreground">+91</span>
+   524→   524→              <Input
+   525→   525→                id="pf-phone"
+   526→   526→                type="tel"
+   527→   527→                inputMode="numeric"
+   528→   528→                value={phone}
+   529→   529→                onChange={(e) => setPhone(e.target.value.replace(/[^\d\s]/g, ""))}
+   530→   530→                placeholder="98765 43210"
+   531→   531→                className="h-12 rounded-xl pl-11"
+   532→   532→              />
+   533→   533→            </div>
+   534→   534→          </div>
+   535→   535→          <div className="space-y-1.5">
+   536→   536→            <Label htmlFor="pf-city">City</Label>
+   537→   537→            <Select value={city || undefined} onValueChange={setCity}>
+   538→   538→              <SelectTrigger id="pf-city" className="h-12 rounded-xl">
+   539→   539→                <SelectValue placeholder="Select your city" />
+   540→   540→              </SelectTrigger>
+   541→   541→              <SelectContent>
+   542→   542→                {(boot?.cities ?? []).map((c) => (
+   543→   543→                  <SelectItem key={c.id} value={c.name}>{c.name}</SelectItem>
+   544→   544→                ))}
+   545→   545→              </SelectContent>
+   546→   546→            </Select>
+   547→   547→          </div>
+   548→   548→          <div className="space-y-1.5">
+   549→   549→            <Label htmlFor="pf-comm">Communication preference</Label>
+   550→   550→            <Select value={communication} onValueChange={setCommunication}>
+   551→   551→              <SelectTrigger id="pf-comm" className="h-12 rounded-xl">
+   552→   552→                <SelectValue />
+   553→   553→              </SelectTrigger>
+   554→   554→              <SelectContent>
+   555→   555→                {COMM_OPTIONS.map((o) => (
+   556→   556→                  <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+   557→   557→                ))}
+   558→   558→              </SelectContent>
+   559→   559→            </Select>
+   560→   560→          </div>
+   561→   561→          <div className="space-y-1.5 sm:col-span-2">
+   562→   562→            <Label htmlFor="pf-address">Address (optional)</Label>
+   563→   563→            <Textarea id="pf-address" value={address} onChange={(e) => setAddress(e.target.value)} rows={2} placeholder="Flat, street, area — helps with home-collection services" className="rounded-xl" />
+   564→   564→          </div>
+   565→   565→        </div>
+   566→   566→
+   567→   567→        <div className="mt-5 space-y-3 rounded-xl bg-secondary/70 p-4">
+   568→   568→          <div className="flex items-center justify-between gap-4">
+   569→   569→            <div>
+   570→   570→              <p className="text-sm font-semibold text-foreground">Email updates</p>
+   571→   571→              <p className="text-xs text-muted-foreground">Offers, new agencies near you and reminders.</p>
+   572→   572→            </div>
+   573→   573→            <Switch checked={emailConsent} onCheckedChange={setEmailConsent} aria-label="Toggle email updates" />
+   574→   574→          </div>
+   575→   575→          <div className="flex items-center justify-between gap-4 border-t border-border/70 pt-3">
+   576→   576→            <div>
+   577→   577→              <p className="text-sm font-semibold text-foreground">WhatsApp updates</p>
+   578→   578→              <p className="text-xs text-muted-foreground">Voucher codes and visit reminders on WhatsApp.</p>
+   579→   579→            </div>
+   580→   580→            <Switch checked={whatsappConsent} onCheckedChange={setWhatsappConsent} aria-label="Toggle WhatsApp updates" />
+   581→   581→          </div>
+   582→   582→        </div>
+   583→   583→
+   584→   584→        <Button onClick={save} disabled={saving} className="mt-5 min-h-12 w-full rounded-xl text-base font-semibold sm:w-auto sm:px-8">
+   585→   585→          {saving ? <><Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Saving…</> : "Save changes"}
+   586→   586→        </Button>
+   587→   587→      </div>
+   588→   588→
+   589→   589→      <div className="card-soft flex items-start gap-3.5 p-5">
+   590→   590→        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-success-soft">
+   591→   591→          <ShieldCheck className="h-5 w-5 text-success" />
+   592→   592→        </span>
+   593→   593→        <div>
+   594→   594→          <p className="text-sm font-semibold text-foreground">Your health data stays yours</p>
+   595→   595→          <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+   596→   596→            We never ask for or store medical records, symptoms or prescriptions. MediSave handles only bookings, vouchers and payments.
+   597→   597→          </p>
+   598→   598→        </div>
+   599→   599→      </div>
+   600→   600→    </div>
+   601→   601→  );
+   602→   602→}
+   603→   603→
+   604→   604→// ── Support ───────────────────────────────────────────────────────────────────
+   605→   605→
+   606→   606→const SUPPORT_CATEGORIES = ["Booking & vouchers", "Refund & cancellation", "Agency experience", "Payments & coupons", "Account & profile", "Other"];
+   607→   607→
+   608→   608→function SupportSection() {
+   609→   609→  const { user, boot } = useApp();
+   610→   610→  const [subject, setSubject] = React.useState("");
+   611→   611→  const [category, setCategory] = React.useState(SUPPORT_CATEGORIES[0]);
+   612→   612→  const [message, setMessage] = React.useState("");
+   613→   613→  const [sending, setSending] = React.useState(false);
+   614→   614→  const [ticketNo, setTicketNo] = React.useState("");
+   615→   615→
+   616→   616→  const settings = boot?.publicSettings;
+   617→   617→
+   618→   618→  async function submit() {
+   619→   619→    if (subject.trim().length < 3) {
+   620→   620→      toast.error("Add a short subject so we can route your request.");
+   621→   621→      return;
+   622→   622→    }
+   623→   623→    if (message.trim().length < 10) {
+   624→   624→      toast.error("Please describe your issue in a little more detail (10+ characters).");
+   625→   625→      return;
+   626→   626→    }
+   627→   627→    setSending(true);
+   628→   628→    try {
+   629→   629→      const res = await api.post<{ ticketNo: string }>("/api/public/leads", {
+   630→   630→        kind: "SUPPORT",
+   631→   631→        name: user?.name,
+   632→   632→        email: user?.email,
+   633→   633→        phone: user?.phone ?? undefined,
+   634→   634→        subject: subject.trim(),
+   635→   635→        message: message.trim(),
+   636→   636→        category,
+   637→   637→      });
+   638→   638→      setTicketNo(res.ticketNo);
+   639→   639→      toast.success(`Ticket ${res.ticketNo} created — we'll reply by email.`);
+   640→   640→      setSubject("");
+   641→   641→      setMessage("");
+   642→   642→    } catch (e) {
+   643→   643→      toast.error(e instanceof Error ? e.message : "Could not submit your request.");
+   644→   644→    } finally {
+   645→   645→      setSending(false);
+   646→   646→    }
+   647→   647→  }
+   648→   648→
+   649→   649→  if (ticketNo) {
+   650→   650→    return (
+   651→   651→      <div className="space-y-6">
+   652→   652→        <SectionHeading title="Support" sub="We're here for bookings, refunds and everything in between." />
+   653→   653→        <div className="card-soft p-6 text-center sm:p-8">
+   654→   654→          <span className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-success-soft">
+   655→   655→            <Check className="h-7 w-7 text-success" />
+   656→   656→          </span>
+   657→   657→          <h3 className="navy-heading mt-4 text-lg">Request received</h3>
+   658→   658→          <p className="mt-1.5 text-sm text-muted-foreground">
+   659→   659→            Your ticket number is <span className="font-mono font-bold text-foreground">{ticketNo}</span>. Our team replies within one business day.
+   660→   660→          </p>
+   661→   661→          <div className="mt-5 flex flex-wrap justify-center gap-2">
+   662→   662→            <Button variant="outline" onClick={() => setTicketNo("")} className="min-h-11 rounded-xl px-5">Submit another request</Button>
+   663→   663→            <Button onClick={() => navigate("/account/bookings")} className="min-h-11 rounded-xl px-5">Back to bookings</Button>
+   664→   664→          </div>
+   665→   665→        </div>
+   666→   666→      </div>
+   667→   667→    );
+   668→   668→  }
+   669→   669→
+   670→   670→  return (
+   671→   671→    <div className="space-y-6">
+   672→   672→      <SectionHeading title="Support" sub="We're here for bookings, refunds and everything in between." />
+   673→   673→
+   674→   674→      <div className="grid gap-3 sm:grid-cols-2">
+   675→   675→        <a
+   676→   676→          href={settings?.supportEmail ? `mailto:${settings.supportEmail}` : "#"}
+   677→   677→          className="card-soft flex items-center gap-3.5 p-4 transition hover:-translate-y-0.5 hover:shadow-md"
+   678→   678→        >
+   679→   679→          <span className="grid h-11 w-11 place-items-center rounded-xl bg-accent"><Mail className="h-5 w-5 text-primary" /></span>
+   680→   680→          <span>
+   681→   681→            <span className="block text-sm font-semibold text-foreground">Email us</span>
+   682→   682→            <span className="block text-sm text-muted-foreground">{settings?.supportEmail ?? "support@medisave.example"}</span>
+   683→   683→          </span>
+   684→   684→        </a>
+   685→   685→        <a
+   686→   686→          href={settings?.supportPhone ? `tel:${settings.supportPhone.replace(/\s/g, "")}` : "#"}
+   687→   687→          className="card-soft flex items-center gap-3.5 p-4 transition hover:-translate-y-0.5 hover:shadow-md"
+   688→   688→        >
+   689→   689→          <span className="grid h-11 w-11 place-items-center rounded-xl bg-accent"><Phone className="h-5 w-5 text-primary" /></span>
+   690→   690→          <span>
+   691→   691→            <span className="block text-sm font-semibold text-foreground">Call us</span>
+   692→   692→            <span className="block text-sm text-muted-foreground">{settings?.supportPhone ?? "+91 80000 00000"}</span>
+   693→   693→          </span>
+   694→   694→        </a>
+   695→   695→      </div>
+   696→   696→
+   697→   697→      <div className="card-soft p-5 sm:p-6">
+   698→   698→        <h3 className="navy-heading text-lg">Send a request</h3>
+   699→   699→        <div className="mt-4 space-y-4">
+   700→   700→          <div className="grid gap-4 sm:grid-cols-2">
+   701→   701→            <div className="space-y-1.5">
+   702→   702→              <Label htmlFor="sp-subject">Subject</Label>
+   703→   703→              <Input id="sp-subject" value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="e.g. Refund status for MS-2024-XXXX" className="h-12 rounded-xl" maxLength={120} />
+   704→   704→            </div>
+   705→   705→            <div className="space-y-1.5">
+   706→   706→              <Label htmlFor="sp-category">Category</Label>
+   707→   707→              <Select value={category} onValueChange={setCategory}>
+   708→   708→                <SelectTrigger id="sp-category" className="h-12 rounded-xl"><SelectValue /></SelectTrigger>
+   709→   709→                <SelectContent>
+   710→   710→                  {SUPPORT_CATEGORIES.map((c) => (
+   711→   711→                    <SelectItem key={c} value={c}>{c}</SelectItem>
+   712→   712→                  ))}
+   713→   713→                </SelectContent>
+   714→   714→              </Select>
+   715→   715→            </div>
+   716→   716→          </div>
+   717→   717→          <div className="space-y-1.5">
+   718→   718→            <Label htmlFor="sp-message">Message</Label>
+   719→   719→            <Textarea id="sp-message" value={message} onChange={(e) => setMessage(e.target.value)} rows={5} placeholder="Tell us what happened — include your booking reference if you have one." className="rounded-xl" maxLength={2000} />
+   720→   720→            <p className="text-right text-xs text-muted-foreground">{message.length}/2000</p>
+   721→   721→          </div>
+   722→   722→          <Button onClick={submit} disabled={sending} className="min-h-12 w-full rounded-xl text-base font-semibold sm:w-auto sm:px-8">
+   723→   723→            {sending ? <><Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Sending…</> : <><Send className="h-4 w-4" /> Submit request</>}
+   724→   724→          </Button>
+   725→   725→          <p className="text-xs leading-relaxed text-muted-foreground">
+   726→   726→            Please never share medical records or prescriptions with us — we don't need them and don't store them.
+   727→   727→          </p>
+   728→   728→        </div>
+   729→   729→      </div>
+   730→   730→
+   731→   731→      <div className="card-soft p-5">
+   732→   732→        <p className="text-sm font-semibold text-foreground">Quick links</p>
+   733→   733→        <div className="mt-3 flex flex-wrap gap-2">
+   734→   734→          {[
+   735→   735→            { label: "Refund & Cancellation Policy", to: "/legal/refund" },
+   736→   736→            { label: "Terms of Use", to: "/legal/terms" },
+   737→   737→            { label: "Medical Disclaimer", to: "/legal/disclaimer" },
+   738→   738→            { label: "Help Centre", to: "/legal/help" },
+   739→   739→          ].map((l) => (
+   740→   740→            <button
+   741→   741→              key={l.to}
+   742→   742→              onClick={() => navigate(l.to)}
+   743→   743→              className="min-h-11 rounded-xl border border-border bg-white px-4 text-sm font-medium text-foreground transition hover:border-primary/40 hover:text-primary"
+   744→   744→            >
+   745→   745→              {l.label}
+   746→   746→            </button>
+   747→   747→          ))}
+   748→   748→        </div>
+   749→   749→      </div>
+   750→   750→    </div>
+   751→   751→  );
+   752→   752→}
+   753→   753→
