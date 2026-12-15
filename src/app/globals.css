@@ -1,0 +1,321 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-ink: var(--ink);
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", "Segoe UI", var(--font-geist-sans), Arial, sans-serif;
+  --font-mono: var(--font-geist-mono);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+:root {
+  /* MediSave × apple.com design tokens — white canvas, #f5f5f7 sections,
+     #1d1d1f ink, #6e6e73 secondary text, #0071e3 action blue, pill buttons,
+     crystal-glass chrome. Brand emerald reserved for savings, logo & splash. */
+  --radius: 1.1rem;
+  --background: #ffffff;
+  --foreground: #1d1d1f;                          /* apple ink — headings & body */
+  --ink: #1d1d1f;                                 /* dark pills / strong headings */
+  --card: #ffffff;
+  --card-foreground: #1d1d1f;
+  --popover: #ffffff;
+  --popover-foreground: #1d1d1f;
+  --primary: #0071e3;                             /* apple action blue — CTAs, links */
+  --primary-foreground: #ffffff;
+  --secondary: #f5f5f7;                           /* apple section gray — fills, tiles */
+  --secondary-foreground: #1d1d1f;
+  --muted: #f5f5f7;
+  --muted-foreground: #6e6e73;                    /* apple secondary text */
+  --accent: #f5f5f7;                              /* neutral tiles (was mint) */
+  --accent-foreground: #00693f;
+  --destructive: #e30000;
+  --border: #d2d2d7;                              /* apple hairline */
+  --input: #d2d2d7;
+  --ring: #0071e3;
+  --success: #008c5a;                             /* brand emerald — success & savings */
+  --chart-1: #0071e3;
+  --chart-2: #008c5a;
+  --chart-3: #ff9500;
+  --chart-4: #af52de;
+  --chart-5: #5ac8fa;
+  --sidebar: #fbfbfd;
+  --sidebar-foreground: #1d1d1f;
+  --sidebar-primary: #0071e3;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #f5f5f7;
+  --sidebar-accent-foreground: #1d1d1f;
+  --sidebar-border: #d2d2d7;
+  --sidebar-ring: #0071e3;
+  /* Brand emerald anchors (logo / splash waves / savings accents only) */
+  --brand-300: #4cc38a;
+  --brand-500: #00a862;
+  --brand-700: #00693f;
+  --brand-900: #0b3d2a;
+  /* Semantic feedback tones (soft background / readable foreground pairs) —
+     single source for StatusBadge & banners; rebrand = edit here only */
+  --tone-success-bg: #e8f6ef;
+  --tone-success-fg: #00693f;
+  --tone-warning-bg: #fdf3e0;
+  --tone-warning-fg: #9a6a00;
+  --tone-info-bg: #eaf3ff;
+  --tone-info-fg: #0058b8;
+  --tone-danger-bg: #fdeaea;
+  --tone-danger-fg: #b00020;
+  --tone-neutral-bg: #f5f5f7;
+  --tone-neutral-fg: #6e6e73;
+  /* Ratings use amber — blue is reserved for actions, green for savings/success */
+  --rating: #f5a623;
+}
+
+/* Dark palette (apple-dark: true black canvas, #1d1d1f surfaces, #2997ff links).
+   v1 ships light-only via page.tsx. */
+.dark {
+  --background: #000000;
+  --foreground: #f5f5f7;
+  --ink: #f5f5f7;
+  --card: #1d1d1f;
+  --card-foreground: #f5f5f7;
+  --popover: #1d1d1f;
+  --popover-foreground: #f5f5f7;
+  --primary: #2997ff;
+  --primary-foreground: #ffffff;
+  --secondary: #1d1d1f;
+  --secondary-foreground: #f5f5f7;
+  --muted: #1d1d1f;
+  --muted-foreground: #86868b;
+  --accent: #2c2c2e;
+  --accent-foreground: #2997ff;
+  --destructive: #ff453a;
+  --border: rgba(255, 255, 255, 0.14);
+  --input: rgba(255, 255, 255, 0.18);
+  --ring: #2997ff;
+  --chart-1: #2997ff;
+  --chart-2: #30d158;
+  --chart-3: #ff9f0a;
+  --chart-4: #bf5af2;
+  --chart-5: #64d2ff;
+  --sidebar: #1d1d1f;
+  --sidebar-foreground: #f5f5f7;
+  --sidebar-primary: #2997ff;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #2c2c2e;
+  --sidebar-accent-foreground: #f5f5f7;
+  --sidebar-border: rgba(255, 255, 255, 0.14);
+  --sidebar-ring: #2997ff;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring; /* full-strength focus ring (a11y Finding 1) */
+  }
+  html {
+    /* Apple §15 — optical sizing tracks size; spacing scales in rem */
+    font-optical-sizing: auto;
+    -webkit-text-size-adjust: 100%;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    @apply bg-background text-foreground;
+    /* Apple §15 — comfortable body leading; hierarchy via weight + size + leading */
+    line-height: 1.47;
+  }
+  h1, h2, h3 {
+    /* apple.com display type: semibold, tight tracking, tight leading */
+    letter-spacing: -0.022em;
+    line-height: 1.12;
+    font-weight: 600;
+  }
+  ::selection { background: rgba(0, 113, 227, 0.18); }
+}
+
+/* ── MediSave design system helpers (apple.com surface language) ─────────── */
+@layer utilities {
+  .section-gray { @apply bg-secondary; }
+  .card-soft {
+    @apply bg-card border border-border/60 rounded-[1.25rem];
+    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.04), 0 8px 28px -18px rgba(0, 0, 0, 0.12);
+  }
+  .navy-heading { @apply text-foreground font-semibold tracking-[0.01em]; }
+
+  /* Brand gradients — premium emerald reserved for savings & member moments */
+  .forest-gradient { background-image: linear-gradient(150deg, #00a862 0%, #007a4d 52%, #005a38 100%); }
+  .member-gradient { background-image: linear-gradient(160deg, #0b3d2a 0%, #072b1d 55%, #041d13 100%); }
+  /* Apple ink panel — dark #1d1d1f cards (partner banner, dark sections) */
+  .ink-panel { background-image: linear-gradient(160deg, #2d2d30 0%, #1d1d1f 58%, #101012 100%); }
+  /* Legacy gradient aliases (vouchers, portal headers) — mapped to the ink panel */
+  .brand-gradient { background-image: linear-gradient(150deg, #2d2d30 0%, #1d1d1f 58%, #101012 100%); }
+  .brand-gradient-soft { background-image: linear-gradient(135deg, #4cc38a 0%, #00a862 100%); }
+  .brand-gradient-sheen { background-image: linear-gradient(160deg, #2d2d30 0%, #1d1d1f 58%, #101012 100%); }
+  /* Ink pill button (Create Account / Apply Filters / Add to Calendar) — apple black pill */
+  .bg-ink { background-color: var(--ink); }
+  .text-ink { color: var(--ink); }
+  .text-success { color: var(--success); }
+  .bg-success-soft { background-color: var(--tone-success-bg); }
+  .text-rating { color: var(--rating); }
+  .bg-rating-soft { background-color: color-mix(in oklch, var(--rating) 14%, white); }
+  .scrollbar-thin::-webkit-scrollbar { width: 6px; height: 6px; }
+  .scrollbar-thin::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; }
+  .no-scrollbar::-webkit-scrollbar { display: none; }
+  .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+  /* ── Crystal glass materials (Apple-style translucency) ─────────────────
+     content scrolls under floating chrome; saturate keeps photos vivid */
+  .material-light {
+    background: color-mix(in oklch, white 68%, transparent);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    backdrop-filter: blur(22px) saturate(180%);
+  }
+  .material-heavy {
+    background: color-mix(in oklch, white 84%, transparent);
+    -webkit-backdrop-filter: blur(26px) saturate(180%);
+    backdrop-filter: blur(26px) saturate(180%);
+    box-shadow: 0 -0.5px 0 rgba(255,255,255,0.55) inset, 0 -10px 30px -14px rgba(0,0,0,0.18);
+  }
+  /* Crystal glass card — translucent pane with specular edge (Apple visionOS feel) */
+  .glass-card {
+    background: color-mix(in oklch, white 62%, transparent);
+    -webkit-backdrop-filter: blur(18px) saturate(170%);
+    backdrop-filter: blur(18px) saturate(170%);
+    border: 0.5px solid rgba(255, 255, 255, 0.65);
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.55) inset,
+      0 12px 40px -16px rgba(0, 0, 0, 0.18);
+  }
+  .glass-dark {
+    background: color-mix(in oklch, #1d1d1f 55%, transparent);
+    -webkit-backdrop-filter: blur(20px) saturate(160%);
+    backdrop-filter: blur(20px) saturate(160%);
+    border: 0.5px solid rgba(255, 255, 255, 0.14);
+  }
+  /* Scroll edge effect: soft fade where floating chrome meets content —
+     replaces hard 1px borders under sticky headers (Apple §12) */
+  .scroll-edge-b { position: relative; }
+  .scroll-edge-b::after {
+    content: "";
+    position: absolute;
+    left: 0; right: 0; bottom: -13px;
+    height: 13px;
+    pointer-events: none;
+    background: linear-gradient(to bottom, rgba(0, 0, 0, 0.07), transparent);
+  }
+
+  /* ── Feedback on pointer-down (Apple §1): instant, subtle, interruptible ── */
+  .pressable {
+    transition: transform 100ms ease-out;
+  }
+  .pressable:active { transform: scale(0.97); }
+  .pressable-sm:active { transform: scale(0.98); }
+
+  /* Skip link — hidden until keyboard-focused (a11y Finding 2) */
+  .skip-link {
+    position: absolute;
+    top: -100px;
+    left: 0.75rem;
+    z-index: 100;
+    border-radius: 0.75rem;
+    background: var(--primary);
+    color: var(--primary-foreground);
+    padding: 0.75rem 1.25rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+    transition: top 150ms ease-out;
+  }
+  .skip-link:focus { top: 0.75rem; }
+}
+
+/* ── Feedback tone utilities (Finding 28) ───────────────────────────────── */
+@layer utilities {
+  .tone-success { background-color: var(--tone-success-bg); color: var(--tone-success-fg); }
+  .tone-warning { background-color: var(--tone-warning-bg); color: var(--tone-warning-fg); }
+  .tone-info    { background-color: var(--tone-info-bg);    color: var(--tone-info-fg); }
+  .tone-danger  { background-color: var(--tone-danger-bg);  color: var(--tone-danger-fg); }
+  .tone-neutral { background-color: var(--tone-neutral-bg); color: var(--tone-neutral-fg); }
+}
+
+/* ── Reduced motion / transparency / contrast (Apple §14; Finding 6) ────── */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .pressable:active { transform: none; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .material-light { background: white; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .material-heavy { background: white; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: 0 -1px 0 var(--border); }
+  .glass-card { background: white; -webkit-backdrop-filter: none; backdrop-filter: none; border-color: var(--border); }
+  .glass-dark { background: #1d1d1f; -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+@media (prefers-contrast: more) {
+  .material-light { background: white; outline: 1px solid var(--border); }
+  .card-soft { border-color: var(--ring); }
+}
+
+/* ── Desktop phone-stage (apple keynote presentation; see phone-stage.tsx) ── */
+.app-stage {
+  background:
+    radial-gradient(64rem 36rem at 85% -14%, rgba(0, 113, 227, 0.07), transparent 60%),
+    radial-gradient(56rem 32rem at -10% 114%, rgba(0, 138, 98, 0.07), transparent 58%),
+    linear-gradient(180deg, #fbfbfd 0%, #f5f5f7 60%, #eef0f4 100%);
+}
+.phone-bezel {
+  border-radius: 3.4rem;
+  background: linear-gradient(160deg, #3a3a3c, #1d1d1f 45%, #0a0a0c);
+  padding: 0.7rem;
+  box-shadow:
+    0 40px 90px -30px rgba(0, 0, 0, 0.5),
+    0 12px 32px -14px rgba(0, 0, 0, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+.phone-screen {
+  position: relative;
+  width: 390px;
+  height: min(812px, calc(100dvh - 4.5rem));
+  border-radius: 2.75rem;
+  overflow: hidden;
+  isolation: isolate;
+}
+@media (max-height: 780px) {
+  .phone-screen { height: calc(100dvh - 4.5rem); min-height: 560px; }
+}

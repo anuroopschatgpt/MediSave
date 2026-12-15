@@ -1,0 +1,519 @@
+// MediSave — Data Model
+// SQLite + Prisma. Status fields are String (SQLite has no enums) — see src/lib/constants.ts
+// All money values are stored as Integer paise (1 INR = 100 paise).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Users & Sessions ────────────────────────────────────────────────────────
+
+model User {
+  id              String   @id @default(cuid())
+  email           String   @unique
+  phone           String?
+  name            String
+  passwordHash    String
+  role            String   @default("CUSTOMER") // CUSTOMER | AGENCY | ADMIN
+  status          String   @default("ACTIVE") // ACTIVE | SUSPENDED
+  emailConsent    Boolean  @default(true)
+  whatsappConsent Boolean  @default(false)
+  agencyId        String?  // set for role=AGENCY (owner of agency)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  sessions     Session[]
+  customer     CustomerProfile?
+  familyMembers FamilyMember[]
+  savedItems   SavedItem[]
+  reviews      Review[]
+  bookings     Booking[]          @relation("CustomerBookings")
+  tickets      SupportTicket[]
+  notifications Notification[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model CustomerProfile {
+  id              String  @id @default(cuid())
+  userId          String  @unique
+  city            String?
+  age             Int? // profile-setup step (S6)
+  gender          String? // FEMALE | MALE | OTHER
+  avatarUrl       String? // profile photo (seeded demo avatar)
+  communication   String  @default("EMAIL") // EMAIL | SMS | WHATSAPP | ALL | NONE
+  address         String?
+  createdAt       DateTime @default(now())
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ─── Family members (S20 — book for loved ones) ─────────────────────────────
+
+model FamilyMember {
+  id        String   @id @default(cuid())
+  userId    String
+  name      String
+  relation  String // Spouse | Son | Daughter | Parent | Sibling | Other
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ─── Taxonomy ────────────────────────────────────────────────────────────────
+
+model Category {
+  id          String  @id @default(cuid())
+  name        String
+  slug        String  @unique
+  icon        String  @default("stethoscope") // lucide icon name
+  blurb       String?
+  sortOrder   Int     @default(0)
+  active      Boolean @default(true)
+
+  agencies Agency[]
+  offers   Offer[]
+}
+
+model City {
+  id     String  @id @default(cuid())
+  name   String
+  state  String?
+  slug   String  @unique
+  active Boolean @default(true)
+
+  localities Locality[]
+  agencies   Agency[]
+  landings   CityLanding[]
+}
+
+model Locality {
+  id     String @id @default(cuid())
+  name   String
+  slug   String
+  cityId String
+  city   City   @relation(fields: [cityId], references: [id], onDelete: Cascade)
+
+  agencies Agency[]
+
+  @@unique([cityId, slug])
+}
+
+// ─── Agencies ────────────────────────────────────────────────────────────────
+
+model Agency {
+  id            String   @id @default(cuid())
+  slug          String   @unique
+  name          String
+  legalName     String?
+  categoryId    String
+  cityId        String
+  localityId    String?
+  addressLine1  String
+  addressLine2  String?
+  landmark      String?
+  pincode       String?
+  phone         String?
+  whatsapp      String?
+  email         String?
+  website       String?
+  about         String?
+  hoursJson     String? // JSON: { mon: {open:"09:00", close:"18:00", closed:false}, ... }
+  contactPerson String?
+  status        String   @default("DRAFT") // DRAFT | PENDING | APPROVED | CHANGES_REQUESTED | REJECTED | SUSPENDED
+  verified      Boolean  @default(false)
+  statusReason  String?  // rejection / suspension / changes requested reason
+  logoText      String?  // monogram fallback for logo placeholder
+  logoUrl       String?  // display picture uploaded by the agency (served via /api/uploads/*)
+  coverTheme    String   @default("teal") // gradient theme key for neutral cover placeholder
+  ratingAvg     Float    @default(0)
+  ratingCount   Int      @default(0)
+  viewCount     Int      @default(0)
+  payAtAgency   Boolean  @default(true)
+  billDiscountPct Int? // predetermined walk-in discount % applied to the entered bill amount (10|15|20; null = not offered)
+  gstin         String?
+  pan           String?
+  regNumber     String?
+  bankJson      String? // JSON: { accountName, accountNumber, ifsc, bankName }
+  ownerUserId   String?
+  approvedAt    DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  category   Category         @relation(fields: [categoryId], references: [id])
+  city       City             @relation(fields: [cityId], references: [id])
+  locality   Locality?        @relation(fields: [localityId], references: [id])
+  offers     Offer[]
+  services   Service[]
+  documents  AgencyDocument[]
+  reviews    Review[]
+  bookings   Booking[]
+  payouts    Payout[]
+  savedItems SavedItem[]
+}
+
+model AgencyDocument {
+  id         String    @id @default(cuid())
+  agencyId   String
+  type       String // GST_CERT | PAN | REGISTRATION | ID_PROOF | OTHER
+  fileName   String
+  fileRef    String? // placeholder for real file storage URL
+  status     String    @default("PENDING") // PENDING | APPROVED | REJECTED
+  notes      String?
+  uploadedAt DateTime  @default(now())
+  reviewedAt DateTime?
+  agency     Agency    @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+}
+
+// ─── Catalogue ───────────────────────────────────────────────────────────────
+
+model Service {
+  id          String  @id @default(cuid())
+  agencyId    String
+  name        String
+  description String?
+  priceFrom   Int     @default(0) // paise
+  durationMin Int?
+  active      Boolean @default(true)
+  sortOrder   Int     @default(0)
+
+  agency Agency @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+}
+
+model Offer {
+  id                String    @id @default(cuid())
+  agencyId          String
+  categoryId        String?
+  title             String
+  description       String?
+  originalPrice     Int // paise
+  discountedPrice   Int // paise
+  discountPct       Int       @default(0)
+  payRoute          String    @default("BOTH") // ONLINE | PAY_AT_AGENCY | BOTH
+  inclusionsJson    String? // JSON string[]
+  exclusionsJson    String? // JSON string[]
+  termsJson         String? // JSON string[]
+  blackoutDatesJson String? // JSON "YYYY-MM-DD"[]
+  dailyCap          Int? // max redemptions per day
+  combinable        Boolean   @default(false)
+  startsAt          DateTime? // scheduled start
+  expiresAt         DateTime
+  status            String    @default("DRAFT") // DRAFT | PENDING_REVIEW | ACTIVE | PAUSED | REJECTED
+  statusReason      String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  agency     Agency    @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+  category   Category? @relation(fields: [categoryId], references: [id])
+  bookings   Booking[]
+  savedItems SavedItem[]
+}
+
+// ─── Bookings / Payments / Vouchers ──────────────────────────────────────────
+
+model Booking {
+  id                String    @id @default(cuid())
+  reference         String    @unique // MSB-...
+  customerId        String
+  agencyId          String
+  offerId           String
+  payRoute          String // ONLINE | PAY_AT_AGENCY
+  status            String // PENDING_PAYMENT | CONFIRMED | RESERVED | REDEEMED | COMPLETED | CANCELLED | NO_SHOW | EXPIRED
+  paymentStatus     String // PENDING | PAID_ONLINE | PAY_AT_AGENCY | REFUND_INITIATED | REFUNDED
+  customerName      String
+  customerPhone     String
+  customerEmail     String
+  visitDate         DateTime?
+  originalPrice     Int
+  discountAmount    Int
+  finalAmount       Int // amount customer pays (online total, or amount payable at agency)
+  platformFee       Int       @default(0)
+  tax               Int       @default(0)
+  totalCharged      Int       @default(0) // online: finalAmount + platformFee + tax ; pay_at_agency: 0
+  commissionPct     Float     @default(0)
+  commissionAmount  Int       @default(0)
+  settlementAmount  Int       @default(0) // agency earning for ONLINE bookings
+  couponCode        String?
+  cancelReason      String?
+  cancelledAt       DateTime?
+  redeemedAt        DateTime?
+  completedAt       DateTime?
+  payoutId          String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  customer      User              @relation("CustomerBookings", fields: [customerId], references: [id])
+  agency        Agency            @relation(fields: [agencyId], references: [id])
+  offer         Offer             @relation(fields: [offerId], references: [id])
+  payment       Payment?
+  voucher       Voucher?
+  review        Review?
+  payout        Payout?           @relation(fields: [payoutId], references: [id])
+  redemptions   VoucherRedemption[]
+}
+
+model Payment {
+  id              String    @id @default(cuid())
+  bookingId       String    @unique
+  gateway         String    @default("SANDBOX") // SANDBOX | RAZORPAY | FLEXIPAY
+  gatewayOrderId  String?
+  gatewayPaymentId String?
+  amount          Int // total charged (paise)
+  currency        String    @default("INR")
+  method          String? // UPI | CARD | NETBANKING | WALLET
+  status          String    @default("CREATED") // CREATED | SUCCESS | FAILED | REFUND_INITIATED | REFUNDED
+  refundAmount    Int       @default(0)
+  refundId        String?
+  refundReason    String?
+  refundedAt      DateTime?
+  initiatedAt     DateTime  @default(now())
+  completedAt     DateTime?
+  booking         Booking   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+}
+
+model Voucher {
+  id         String    @id @default(cuid())
+  bookingId  String    @unique
+  code       String    @unique // non-guessable MS-XXXX-XXXX
+  qrPayload  String // payload encoded in QR
+  expiresAt  DateTime
+  status     String    @default("ACTIVE") // ACTIVE | REDEEMED | EXPIRED | CANCELLED
+  redeemedAt DateTime?
+  booking    Booking   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  redemptions VoucherRedemption[]
+}
+
+model VoucherRedemption {
+  id          String   @id @default(cuid())
+  voucherId   String
+  bookingId   String
+  agencyId    String
+  verifiedBy  String // agency user id
+  method      String // CODE | QR | BOOKING_REF
+  note        String?
+  redeemedAt  DateTime @default(now())
+
+  voucher Voucher @relation(fields: [voucherId], references: [id])
+  booking Booking @relation(fields: [bookingId], references: [id])
+}
+
+// ─── Settlements ─────────────────────────────────────────────────────────────
+
+model Payout {
+  id          String    @id @default(cuid())
+  agencyId    String
+  reference   String    @unique // MSP-...
+  grossAmount Int // sum of settlementAmount of included bookings
+  commissionAmount Int   @default(0)
+  tdsAmount   Int       @default(0)
+  netAmount   Int
+  status      String    @default("PENDING") // PENDING | PROCESSING | PAID | ON_HOLD
+  periodStart DateTime?
+  periodEnd   DateTime?
+  scheduledDate DateTime?
+  paidAt      DateTime?
+  paymentRef  String?
+  notes       String?
+  createdAt   DateTime  @default(now())
+
+  agency   Agency    @relation(fields: [agencyId], references: [id])
+  bookings Booking[]
+}
+
+// ─── Engagement ──────────────────────────────────────────────────────────────
+
+model Review {
+  id         String   @id @default(cuid())
+  bookingId  String   @unique
+  agencyId   String
+  customerId String
+  rating     Int // 1..5
+  title      String?
+  comment    String?
+  status     String   @default("PUBLISHED") // PUBLISHED | HIDDEN
+  createdAt  DateTime @default(now())
+
+  booking  Booking @relation(fields: [bookingId], references: [id])
+  agency   Agency  @relation(fields: [agencyId], references: [id])
+  customer User    @relation(fields: [customerId], references: [id])
+}
+
+model SavedItem {
+  id         String   @id @default(cuid())
+  customerId String
+  type       String // AGENCY | OFFER
+  agencyId   String?
+  offerId    String?
+  createdAt  DateTime @default(now())
+
+  customer User    @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  agency   Agency? @relation(fields: [agencyId], references: [id])
+  offer    Offer?  @relation(fields: [offerId], references: [id])
+}
+
+model Coupon {
+  id         String    @id @default(cuid())
+  code       String    @unique
+  type       String // PERCENT | FLAT
+  value      Int // percent (1-100) or flat paise
+  maxDiscount Int? // cap for PERCENT (paise)
+  minAmount  Int? // min cart (paise)
+  appliesTo  String    @default("BOTH") // ONLINE | PAY_AT_AGENCY | BOTH
+  description String?
+  validFrom  DateTime  @default(now())
+  validTo    DateTime
+  usageLimit Int?
+  usedCount  Int       @default(0)
+  active     Boolean   @default(true)
+  createdAt  DateTime  @default(now())
+}
+
+// ─── Support, Audit, Automations, CMS ────────────────────────────────────────
+
+model SupportTicket {
+  id        String   @id @default(cuid())
+  ticketNo  String   @unique // MST-...
+  userId    String?
+  kind      String   @default("SUPPORT") // SUPPORT | PARTNER_LEAD | DISPUTE
+  name      String?
+  email     String?
+  phone     String?
+  subject   String
+  category  String? // BOOKING | PAYMENT | REFUND | ACCOUNT | PARTNER | OTHER
+  message   String
+  status    String   @default("OPEN") // OPEN | IN_PROGRESS | RESOLVED | CLOSED
+  priority  String   @default("NORMAL") // LOW | NORMAL | HIGH
+  bookingRef String?
+  reply     String?
+  repliedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user      User?    @relation(fields: [userId], references: [id])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  actorRole  String? // CUSTOMER | AGENCY | ADMIN | SYSTEM
+  actorName  String?
+  action     String // e.g. AGENCY_APPROVED, OFFER_PAUSED, REFUND_ISSUED, PAYOUT_PAID, SETTINGS_UPDATED
+  entityType String?
+  entityId   String?
+  metaJson   String?
+  createdAt  DateTime @default(now())
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  audience  String    @default("CUSTOMER") // CUSTOMER | AGENCY | ADMIN
+  title     String
+  body      String
+  type      String // BOOKING | VOUCHER | PAYOUT | AGENCY | SYSTEM | REVIEW | AUTOMATION
+  link      String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model AutomationLog {
+  id           String   @id @default(cuid())
+  workflow     String // SIGNUP_WELCOME, AGENCY_APPLICATION, AGENCY_STATUS, BOOKING_ONLINE, BOOKING_PAY_AT_AGENCY, VOUCHER_REMINDER, VOUCHER_REDEEMED, BOOKING_CANCELLED, REFUND, PAYOUT_REMINDER, ABANDONED_CHECKOUT
+  status       String   @default("SENT") // SENT | SKIPPED | FAILED | SIMULATED
+  entityRef    String?
+  channelsJson String? // ["EMAIL","SMS","WHATSAPP","IN_APP"]
+  payloadJson  String?
+  createdAt    DateTime @default(now())
+}
+
+model MessageLog {
+  id        String   @id @default(cuid())
+  channel   String // EMAIL | SMS | WHATSAPP
+  to        String
+  template  String
+  subject   String?
+  body      String
+  status    String   @default("SIMULATED") // SIMULATED | SENT | FAILED — SIMULATED until a real provider is connected
+  provider  String?
+  createdAt DateTime @default(now())
+}
+
+model AbandonedCheckout {
+  id                String    @id @default(cuid())
+  offerId           String
+  customerId        String?
+  name              String?
+  email             String?
+  phone             String?
+  stepReached       Int       @default(1)
+  consent           Boolean   @default(false) // reminder only where consent captured
+  reminderSentAt    DateTime?
+  recoveredBookingId String?
+  createdAt         DateTime  @default(now())
+}
+
+// ─── CMS / Content ───────────────────────────────────────────────────────────
+
+model ContentBlock {
+  id        String   @id @default(cuid())
+  key       String   @unique // hero, how_it_works, trust_strip, partner_banner, testimonials_note ...
+  title     String?
+  bodyJson  String
+  active    Boolean  @default(true)
+  updatedAt DateTime @updatedAt
+}
+
+model Faq {
+  id        String  @id @default(cuid())
+  question  String
+  answer    String
+  audience  String  @default("CUSTOMER") // CUSTOMER | PARTNER
+  sortOrder Int     @default(0)
+  active    Boolean @default(true)
+}
+
+model Testimonial {
+  id        String  @id @default(cuid())
+  name      String
+  role      String?
+  city      String?
+  quote     String
+  rating    Int     @default(5)
+  isPlaceholder Boolean @default(true) // demo content marked for replacement
+  active    Boolean @default(true)
+  sortOrder Int     @default(0)
+}
+
+model CityLanding {
+  id          String  @id @default(cuid())
+  slug        String  @unique // e.g. diagnostic-discounts-in-bengaluru
+  cityId      String
+  headline    String
+  subtext     String?
+  metaTitle   String?
+  metaDescription String?
+  active      Boolean @default(true)
+  city        City    @relation(fields: [cityId], references: [id])
+}
+
+// ─── Settings ────────────────────────────────────────────────────────────────
+
+model Settings {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  valueJson String
+  updatedAt DateTime @updatedAt
+}
